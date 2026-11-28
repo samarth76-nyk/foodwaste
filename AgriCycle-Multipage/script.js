@@ -403,7 +403,8 @@ if (currentUser) {
 // 2. Haversine Formula for Distance Calculation (Matching Backend)
 // ==========================================================================
 function calculateDistanceKm(lat1, lon1, lat2, lon2) {
-  if (!lat1 || !lon1 || !lat2 || !lon2) return 15; // default fallback
+  // Fix: use null/undefined check instead of falsy so 0° coordinates are handled correctly
+  if (lat1 == null || lon1 == null || lat2 == null || lon2 == null) return 15; // default fallback
   const R = 6371; // Earth radius in km
   const dLat = (lat2 - lat1) * (Math.PI / 180);
   const dLon = (lon2 - lon1) * (Math.PI / 180);
