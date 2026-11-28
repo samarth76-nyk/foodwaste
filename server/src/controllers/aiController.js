@@ -87,7 +87,10 @@ const CANDIDATE_GEMINI_MODELS = [
  * Fallback advisory engine when AI microservice and cloud LLMs are offline / in standalone mode
  */
 export const getFallbackAdvisory = (message = '') => {
-  const m = message.toLowerCase();
+  const m = message.toLowerCase().trim();
+  const cleanPunct = m.replace(/[!.,?]+$/, '').trim();
+  const isGreeting = /^(hi|hello|hey|hai|namaste|namaskara|good\s*(morning|afternoon|evening)|howdy)\b/i.test(cleanPunct);
+
   let reply = 'AgriBot Circular Bio-Economy Advisory: Crop residues like paddy straw, coconut husk, sugarcane bagasse, and groundnut shells possess significant commercial and agricultural value. Depending on moisture and cleanliness, they can be valorized for mushroom cultivation, biomass fuel briquettes, paper pulp, or enriched organic compost.';
   let suggestions = [
     'How do I prepare paddy straw for mushroom cultivation?',
@@ -95,7 +98,22 @@ export const getFallbackAdvisory = (message = '') => {
     'What is the benchmark price of sugarcane bagasse?'
   ];
 
-  if (m.includes('paddy') || m.includes('straw')) {
+  if (isGreeting || ['hi', 'hello', 'hey', 'hai'].includes(cleanPunct)) {
+    reply = '👋 **Hello! Welcome to AgriCycle.**\n\nI am **AgriBot**, your intelligent assistant for agricultural residue valuation and circular bio-economy exchanges.\n\nHere is how I can assist you:\n- 🌾 **Crop Residue Valorization**: Best uses for paddy straw, coconut husk, bagasse, areca leaf, and more.\n- 💰 **Market Benchmark Pricing**: Current fair-market rates per kg in Karnataka and South India.\n- 🔍 **AI Quality Assessment**: Guidelines on moisture thresholds and Grade A/B/C classifications.\n- 📍 **Platform Navigation**: How to list waste, find nearby industrial buyers, and track environmental impact.\n\nWhat crop residue or topic would you like to explore today?';
+    suggestions = [
+      'What can I do with paddy straw?',
+      'What is the benchmark price of coconut husk?',
+      'How does location-based matching work?',
+      'How do I list my agricultural waste?'
+    ];
+  } else if (m.includes('who are you') || m.includes('what can you do') || m.includes('help')) {
+    reply = '🤖 **About AgriBot**:\nI am AgriCycle\'s intelligent assistant, built to connect agricultural waste generators (farmers) with utilizers (industries, mushroom growers, composting units) to eliminate stubble burning and monetize farm residues.\n\nFeel free to ask about:\n1. Repurposing crop waste (mushroom farming, bio-energy, paper, compost)\n2. Regional market pricing benchmarks\n3. Storage and moisture drying tips\n4. How to buy or sell on AgriCycle';
+    suggestions = [
+      'Check benchmark residue prices',
+      'Paddy straw zero-burning alternatives',
+      'How do I create a listing?'
+    ];
+  } else if (m.includes('paddy') || m.includes('straw')) {
     reply = '🌾 **Paddy / Rice Straw Valorization**:\n- **Mushroom Substrate**: Excellent for Oyster (*Pleurotus*) and Paddy Straw (*Volvariella*) mushroom farming.\n- **Bio-Energy**: Baled straw can be pelletized or briquetted for industrial boilers (calorific value ~3,200–3,500 kcal/kg).\n- **Paper & Pulp**: Cellulose fibers can be processed into eco-friendly packaging and cardboard.\n- **Composting**: Mix with nitrogen-rich animal manure to optimize C:N ratio (aiming for 25:1 to 30:1).\n\n*Storage Tip*: Keep moisture below 15% to prevent fungal decay and spontaneous heating. You can list surplus straw on AgriCycle to connect with bio-energy buyers.';
     suggestions = ['How to prepare mushroom substrate?', 'What is the benchmark price for paddy straw?', 'How do I list my straw on AgriCycle?'];
   } else if (m.includes('husk') || m.includes('coir') || m.includes('coconut')) {
