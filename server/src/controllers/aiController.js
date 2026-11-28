@@ -76,18 +76,103 @@ You are an expert guide to the AgriCycle platform:
 4. Clearly distinguish between established facts, potential applications, and practices needing local agronomic verification.`;
 
 const CANDIDATE_GEMINI_MODELS = [
-  process.env.GEMINI_MODEL || 'gemini-3-flash-preview',
-  'gemini-3-flash-preview',
-  'gemini-3.5-flash-lite',
-  'gemini-3.6-flash',
-  'gemini-3.1-flash-lite'
+  ...new Set([
+    process.env.GEMINI_MODEL || 'gemini-3-flash-preview',
+    'gemini-3-flash-preview',
+    'gemini-3.5-flash-lite',
+    'gemini-2.5-flash',
+    'gemini-3.8-flash'
+  ])
 ];
+
+/**
+ * In-memory session tracking for multi-user isolation
+ */
+const activeSessions = new Map();
+
+export const getOrCreateSession = (sessionId) => {
+  const id = sessionId && String(sessionId).trim()
+    ? String(sessionId).trim()
+    : `sess_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+
+  let sess = activeSessions.get(id);
+  if (!sess) {
+    sess = {
+      id,
+      createdAt: new Date().toISOString(),
+      lastActive: new Date().toISOString(),
+      messageCount: 0,
+      activeStreams: 0,
+    };
+    activeSessions.set(id, sess);
+  } else {
+    sess.lastActive = new Date().toISOString();
+  }
+
+  // Periodic pruning of inactive sessions (> 4 hours)
+  if (activeSessions.size > 200) {
+    const cutoff = Date.now() - 4 * 60 * 60 * 1000;
+    for (const [sId, sData] of activeSessions.entries()) {
+      if (new Date(sData.lastActive).getTime() < cutoff) {
+        activeSessions.delete(sId);
+      }
+    }
+  }
+
+  return sess;
+};
+
+export const getActiveSessionsCount = () => activeSessions.size;
+
+/**
+ * Checks whether valid generative AI credentials are configured
+ */
+export const isAIConfigured = () => {
+  const geminiKey = (process.env.GEMINI_API_KEY || '').trim();
+  const openaiKey = (process.env.OPENAI_API_KEY || '').trim();
+  const hasGemini = Boolean(
+    geminiKey &&
+    !geminiKey.includes('your_gemini_api_key') &&
+    !geminiKey.includes('your_api_key') &&
+    geminiKey !== 'undefined'
+  );
+  const hasOpenAI = Boolean(
+    openaiKey &&
+    !openaiKey.includes('your_openai_api_key') &&
+    !openaiKey.includes('your_api_key') &&
+    openaiKey !== 'undefined'
+  );
+  return hasGemini || hasOpenAI;
+};
+
+const MISSING_CONFIG_MESSAGE = `⚠️ **AI Configuration Required**
+
+The AgriCycle backend requires a Google Gemini API key to generate live generative AI responses.
+
+**Setup Instructions for Team Members:**
+1. Open \`server/.env\` on your computer (copied from \`server/.env.example\`).
+2. Add your Gemini API key:
+\`\`\`env
+GEMINI_API_KEY=your_gemini_api_key_here
+GEMINI_MODEL=gemini-3-flash-preview
+\`\`\`
+*(Get a free key in 30 seconds at [Google AI Studio](https://aistudio.google.com/app/apikey))*
+3. Restart the backend:
+\`\`\`bash
+npm start
+\`\`\`
+
+*Using Shared Team Service (Mode B)?*
+Ensure your frontend points to the team backend URL (e.g. set \`window.AGRICYCLE_API_BASE\` or \`localStorage.setItem('agricycle_backend_url', 'http://<team-host>:5000')\`).`;
 
 /**
  * Fallback advisory engine when AI microservice and cloud LLMs are offline / in standalone mode
  */
 export const getFallbackAdvisory = (message = '') => {
-  const m = message.toLowerCase();
+  const m = message.toLowerCase().trim();
+  const cleanPunct = m.replace(/[!.,?]+$/, '').trim();
+  const isGreeting = /^(hi|hello|hey|hai|namaste|namaskara|good\s*(morning|afternoon|evening)|howdy)\b/i.test(cleanPunct);
+
   let reply = 'AgriBot Circular Bio-Economy Advisory: Crop residues like paddy straw, coconut husk, sugarcane bagasse, and groundnut shells possess significant commercial and agricultural value. Depending on moisture and cleanliness, they can be valorized for mushroom cultivation, biomass fuel briquettes, paper pulp, or enriched organic compost.';
   let suggestions = [
     'How do I prepare paddy straw for mushroom cultivation?',
@@ -95,7 +180,22 @@ export const getFallbackAdvisory = (message = '') => {
     'What is the benchmark price of sugarcane bagasse?'
   ];
 
-  if (m.includes('paddy') || m.includes('straw')) {
+  if (isGreeting || ['hi', 'hello', 'hey', 'hai'].includes(cleanPunct)) {
+    reply = '👋 **Hello! Welcome to AgriCycle.**\n\nI am **AgriBot**, your intelligent assistant for agricultural residue valuation and circular bio-economy exchanges.\n\nHere is how I can assist you:\n- 🌾 **Crop Residue Valorization**: Best uses for paddy straw, coconut husk, bagasse, areca leaf, and more.\n- 💰 **Market Benchmark Pricing**: Current fair-market rates per kg in Karnataka and South India.\n- 🔍 **AI Quality Assessment**: Guidelines on moisture thresholds and Grade A/B/C classifications.\n- 📍 **Platform Navigation**: How to list waste, find nearby industrial buyers, and track environmental impact.\n\nWhat crop residue or topic would you like to explore today?';
+    suggestions = [
+      'What can I do with paddy straw?',
+      'What is the benchmark price of coconut husk?',
+      'How does location-based matching work?',
+      'How do I list my agricultural waste?'
+    ];
+  } else if (m.includes('who are you') || m.includes('what can you do') || m.includes('help')) {
+    reply = '🤖 **About AgriBot**:\nI am AgriCycle\'s intelligent assistant, built to connect agricultural waste generators (farmers) with utilizers (industries, mushroom growers, composting units) to eliminate stubble burning and monetize farm residues.\n\nFeel free to ask about:\n1. Repurposing crop waste (mushroom farming, bio-energy, paper, compost)\n2. Regional market pricing benchmarks\n3. Storage and moisture drying tips\n4. How to buy or sell on AgriCycle';
+    suggestions = [
+      'Check benchmark residue prices',
+      'Paddy straw zero-burning alternatives',
+      'How do I create a listing?'
+    ];
+  } else if (m.includes('paddy') || m.includes('straw')) {
     reply = '🌾 **Paddy / Rice Straw Valorization**:\n- **Mushroom Substrate**: Excellent for Oyster (*Pleurotus*) and Paddy Straw (*Volvariella*) mushroom farming.\n- **Bio-Energy**: Baled straw can be pelletized or briquetted for industrial boilers (calorific value ~3,200–3,500 kcal/kg).\n- **Paper & Pulp**: Cellulose fibers can be processed into eco-friendly packaging and cardboard.\n- **Composting**: Mix with nitrogen-rich animal manure to optimize C:N ratio (aiming for 25:1 to 30:1).\n\n*Storage Tip*: Keep moisture below 15% to prevent fungal decay and spontaneous heating. You can list surplus straw on AgriCycle to connect with bio-energy buyers.';
     suggestions = ['How to prepare mushroom substrate?', 'What is the benchmark price for paddy straw?', 'How do I list my straw on AgriCycle?'];
   } else if (m.includes('husk') || m.includes('coir') || m.includes('coconut')) {
@@ -122,28 +222,54 @@ export const getFallbackAdvisory = (message = '') => {
  * Direct LLM Client for Node.js backend:
  * Directly calls Google Gemini or OpenAI with multi-turn context and model failover.
  */
-const callDirectLLM = async (message, history = []) => {
+export const callDirectLLM = async (message, history = [], signal = null) => {
+  if (!isAIConfigured()) {
+    return {
+      success: false,
+      error: 'configuration_required',
+      code: 'MISSING_API_KEY',
+      reply: MISSING_CONFIG_MESSAGE,
+      provider: 'None',
+      model_used: 'none',
+      suggestions: [
+        'How do I configure GEMINI_API_KEY in server/.env?',
+        'Where can I get a free Gemini API key?',
+        'How do I test the backend health endpoint?'
+      ]
+    };
+  }
+
   const geminiKey = (process.env.GEMINI_API_KEY || '').trim();
-  if (geminiKey && geminiKey !== 'your_gemini_api_key' && geminiKey !== 'your_api_key') {
+  let lastErr = null;
+
+  if (geminiKey && !geminiKey.includes('your_gemini_api_key')) {
     const contents = [];
-    const recent = history.slice(-12);
+    const recent = Array.isArray(history) ? history.slice(-12) : [];
     for (const h of recent) {
       if (h && h.content) {
         contents.push({
           role: h.role === 'assistant' || h.role === 'model' || h.role === 'bot' ? 'model' : 'user',
-          parts: [{ text: h.content }]
+          parts: [{ text: String(h.content) }]
         });
       }
     }
     contents.push({
       role: 'user',
-      parts: [{ text: message }]
+      parts: [{ text: String(message) }]
     });
 
     for (const model of CANDIDATE_GEMINI_MODELS) {
       for (let attempt = 1; attempt <= 3; attempt++) {
+        if (signal?.aborted) {
+          throw new Error('Request aborted by client');
+        }
+
         try {
           const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiKey}`;
+          const fetchSignal = signal
+            ? AbortSignal.any ? AbortSignal.any([signal, AbortSignal.timeout(25000)]) : signal
+            : AbortSignal.timeout(25000);
+
           const resp = await fetch(url, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -152,7 +278,7 @@ const callDirectLLM = async (message, history = []) => {
               contents,
               generationConfig: { temperature: 0.7, maxOutputTokens: 2048, topP: 0.95 }
             }),
-            signal: AbortSignal.timeout(25000)
+            signal: fetchSignal
           });
 
           if (resp.ok) {
@@ -169,33 +295,55 @@ const callDirectLLM = async (message, history = []) => {
             }
           }
 
+          if (resp.status === 400) {
+            const errBody = await resp.text();
+            if (errBody.includes('API_KEY_INVALID') || errBody.includes('API key not valid')) {
+              return {
+                success: false,
+                error: 'invalid_api_key',
+                code: 'INVALID_API_KEY',
+                reply: '❌ **API Authentication Error**: The configured `GEMINI_API_KEY` was rejected by the Google Gemini API. Please check that your key in `server/.env` is valid and active in Google AI Studio.',
+                provider: 'Google Gemini',
+                model_used: model
+              };
+            }
+          }
+
           if ((resp.status === 429 || resp.status === 503) && attempt < 3) {
             await new Promise(r => setTimeout(r, 1200 * attempt));
             continue;
           }
           break;
         } catch (e) {
+          if (signal?.aborted || e.name === 'AbortError') throw e;
           console.warn(`Direct Gemini call attempt ${attempt} failed for model ${model}:`, e.message);
+          lastErr = e.message;
           if (attempt < 3) await new Promise(r => setTimeout(r, 1000));
         }
       }
     }
   }
 
+  // Check OpenAI fallback if configured
   const openaiKey = (process.env.OPENAI_API_KEY || '').trim();
-  if (openaiKey && openaiKey !== 'your_openai_api_key' && openaiKey !== 'your_api_key') {
+  if (openaiKey && !openaiKey.includes('your_openai_api_key')) {
     try {
       const model = process.env.OPENAI_MODEL || 'gpt-4o-mini';
       const messages = [{ role: 'system', content: AGRIBOT_SYSTEM_PROMPT }];
-      for (const h of history.slice(-12)) {
+      const recent = Array.isArray(history) ? history.slice(-12) : [];
+      for (const h of recent) {
         if (h && h.content) {
           messages.push({
             role: h.role === 'assistant' || h.role === 'model' || h.role === 'bot' ? 'assistant' : 'user',
-            content: h.content
+            content: String(h.content)
           });
         }
       }
-      messages.push({ role: 'user', content: message });
+      messages.push({ role: 'user', content: String(message) });
+
+      const fetchSignal = signal
+        ? AbortSignal.any ? AbortSignal.any([signal, AbortSignal.timeout(25000)]) : signal
+        : AbortSignal.timeout(25000);
 
       const resp = await fetch('https://api.openai.com/v1/chat/completions', {
         method: 'POST',
@@ -204,7 +352,7 @@ const callDirectLLM = async (message, history = []) => {
           'Authorization': `Bearer ${openaiKey}`
         },
         body: JSON.stringify({ model, messages, temperature: 0.7, max_tokens: 2048 }),
-        signal: AbortSignal.timeout(25000)
+        signal: fetchSignal
       });
 
       if (resp.ok) {
@@ -221,41 +369,56 @@ const callDirectLLM = async (message, history = []) => {
         }
       }
     } catch (e) {
+      if (signal?.aborted || e.name === 'AbortError') throw e;
       console.warn('Direct OpenAI call failed in Node gateway:', e.message);
     }
   }
 
-  return null;
+  return {
+    success: false,
+    error: 'ai_service_error',
+    code: 'UPSTREAM_API_FAILED',
+    reply: `⚠️ **AI Service Notice**: Unable to contact Gemini API models (${lastErr || 'Request failed'}). Please verify internet access or retry in a few moments.`,
+    provider: 'None',
+    model_used: 'none'
+  };
 };
 
 /**
- * Direct Gemini SSE Streaming in Node.js
+ * Direct Gemini SSE Streaming in Node.js with client abort support
  */
-const streamDirectGemini = async (message, history = [], onChunk) => {
-  const geminiKey = (process.env.GEMINI_API_KEY || '').trim();
-  if (!geminiKey || geminiKey === 'your_gemini_api_key' || geminiKey === 'your_api_key') {
-    return false;
+export const streamDirectGemini = async (message, history = [], onChunk, signal = null) => {
+  if (!isAIConfigured()) {
+    onChunk(MISSING_CONFIG_MESSAGE);
+    return { success: false, error: 'configuration_required', code: 'MISSING_API_KEY' };
   }
 
+  const geminiKey = (process.env.GEMINI_API_KEY || '').trim();
   const contents = [];
-  const recent = history.slice(-12);
+  const recent = Array.isArray(history) ? history.slice(-12) : [];
   for (const h of recent) {
     if (h && h.content) {
       contents.push({
         role: h.role === 'assistant' || h.role === 'model' || h.role === 'bot' ? 'model' : 'user',
-        parts: [{ text: h.content }]
+        parts: [{ text: String(h.content) }]
       });
     }
   }
   contents.push({
     role: 'user',
-    parts: [{ text: message }]
+    parts: [{ text: String(message) }]
   });
 
   for (const model of CANDIDATE_GEMINI_MODELS) {
     for (let attempt = 1; attempt <= 2; attempt++) {
+      if (signal?.aborted) return { success: false, aborted: true };
+
       try {
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?key=${geminiKey}&alt=sse`;
+        const fetchSignal = signal
+          ? AbortSignal.any ? AbortSignal.any([signal, AbortSignal.timeout(30000)]) : signal
+          : AbortSignal.timeout(30000);
+
         const resp = await fetch(url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -264,10 +427,17 @@ const streamDirectGemini = async (message, history = [], onChunk) => {
             contents,
             generationConfig: { temperature: 0.7, maxOutputTokens: 2048, topP: 0.95 }
           }),
-          signal: AbortSignal.timeout(30000)
+          signal: fetchSignal
         });
 
         if (!resp.ok) {
+          if (resp.status === 400) {
+            const errText = await resp.text();
+            if (errText.includes('API_KEY_INVALID') || errText.includes('API key not valid')) {
+              onChunk('❌ **API Authentication Error**: The configured `GEMINI_API_KEY` was rejected by Google Gemini API. Please check that your key in `server/.env` is valid and active.');
+              return { success: false, error: 'invalid_api_key', code: 'INVALID_API_KEY' };
+            }
+          }
           if ((resp.status === 503 || resp.status === 429) && attempt < 2) {
             await new Promise(r => setTimeout(r, 1200));
             continue;
@@ -280,37 +450,57 @@ const streamDirectGemini = async (message, history = [], onChunk) => {
         let buffer = '';
         let receivedAny = false;
 
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split('\n');
-          buffer = lines.pop() || '';
+        try {
+          while (true) {
+            if (signal?.aborted) {
+              await reader.cancel();
+              return { success: false, aborted: true };
+            }
 
-          for (const line of lines) {
-            const trimmed = line.trim();
-            if (trimmed.startsWith('data: ')) {
-              try {
-                const data = JSON.parse(trimmed.slice(6));
-                const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-                if (text) {
-                  receivedAny = true;
-                  onChunk(text);
-                }
-              } catch (_) {}
+            const { done, value } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const lines = buffer.split('\n');
+            buffer = lines.pop() || '';
+
+            for (const line of lines) {
+              const trimmed = line.trim();
+              if (trimmed.startsWith('data: ')) {
+                try {
+                  const data = JSON.parse(trimmed.slice(6));
+                  const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
+                  if (text) {
+                    receivedAny = true;
+                    onChunk(text);
+                  }
+                } catch (_) {}
+              }
             }
           }
+          if (buffer.trim().startsWith('data: ')) {
+            try {
+              const data = JSON.parse(buffer.trim().slice(6));
+              const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
+              if (text) {
+                receivedAny = true;
+                onChunk(text);
+              }
+            } catch (_) {}
+          }
+        } finally {
+          try { reader.releaseLock(); } catch (_) {}
         }
 
-        if (receivedAny) return true;
+        if (receivedAny) return { success: true };
       } catch (e) {
+        if (signal?.aborted || e.name === 'AbortError') return { success: false, aborted: true };
         console.warn(`Direct Gemini streaming attempt ${attempt} error for ${model}:`, e.message);
         if (attempt < 2) await new Promise(r => setTimeout(r, 1000));
       }
     }
   }
 
-  return false;
+  return { success: false };
 };
 
 /**
@@ -320,12 +510,31 @@ const streamDirectGemini = async (message, history = [], onChunk) => {
  */
 export const chatWithAI = async (req, res) => {
   try {
-    const { message, history = [], user_role = 'generator', crop_context } = req.body;
+    const { message, history = [], user_role = 'generator', crop_context, sessionId } = req.body || {};
+    const session = getOrCreateSession(sessionId || req.headers['x-session-id']);
+    session.messageCount++;
 
     if (!message || !message.trim()) {
       return res.status(400).json({
         success: false,
         message: 'Message cannot be empty',
+        sessionId: session.id,
+      });
+    }
+
+    // Check configuration upfront
+    if (!isAIConfigured()) {
+      return res.status(200).json({
+        success: false,
+        error: 'configuration_required',
+        code: 'MISSING_API_KEY',
+        reply: MISSING_CONFIG_MESSAGE,
+        sessionId: session.id,
+        suggestions: [
+          'How do I configure GEMINI_API_KEY in server/.env?',
+          'Where can I get a free Gemini API key?',
+          'How do I test the backend health endpoint?'
+        ]
       });
     }
 
@@ -334,44 +543,41 @@ export const chatWithAI = async (req, res) => {
       ? `${message}\n\n${platformContext}`
       : message;
 
-    // 1. Try FastAPI microservice orchestrator
+    // 1. Try FastAPI microservice orchestrator (with fast failover if offline)
     try {
       const aiResponse = await fetch(`${AI_SERVICE_URL}/api/ai/chat`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Session-Id': session.id },
         body: JSON.stringify({
           message: enrichedQuery,
           history,
           user_role,
           crop_context,
+          sessionId: session.id,
         }),
-        signal: AbortSignal.timeout(25000),
+        signal: AbortSignal.timeout(1500),
       });
 
       if (aiResponse.ok) {
         const data = await aiResponse.json();
         if (data && data.success !== false && data.reply) {
+          data.sessionId = session.id;
           return res.status(200).json(data);
         }
       }
     } catch (serviceErr) {
-      console.warn('AI microservice connection timed out or offline:', serviceErr.message);
+      // Microservice offline, fall through to direct call
     }
 
-    // 2. Try direct Node.js LLM call
+    // 2. Direct Node.js LLM call
     const directRes = await callDirectLLM(enrichedQuery, history);
-    if (directRes && directRes.reply) {
-      return res.status(200).json(directRes);
-    }
-
-    // 3. Robust advisory fallback when AI services are offline / in standalone mode
-    const fallback = getFallbackAdvisory(message);
-    return res.status(200).json(fallback);
+    directRes.sessionId = session.id;
+    return res.status(200).json(directRes);
   } catch (error) {
     console.error('Error in chatWithAI controller:', error);
     return res.status(500).json({
       success: false,
-      message: 'Internal server error processing AI chat inquiry',
+      message: 'Internal server error processing AI chat inquiry: ' + error.message,
     });
   }
 };
@@ -382,98 +588,141 @@ export const chatWithAI = async (req, res) => {
  * @access  Public
  */
 export const streamChatWithAI = async (req, res) => {
-  try {
-    const { message, history = [], user_role = 'generator', crop_context } = req.body;
+  const { message, history = [], user_role = 'generator', crop_context, sessionId } = req.body || {};
+  const session = getOrCreateSession(sessionId || req.headers['x-session-id']);
 
-    if (!message || !message.trim()) {
-      return res.status(400).json({
-        success: false,
-        message: 'Message cannot be empty',
-      });
+  if (!message || !message.trim()) {
+    return res.status(400).json({
+      success: false,
+      message: 'Message cannot be empty',
+      sessionId: session.id,
+    });
+  }
+
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.setHeader('X-Session-Id', session.id);
+  res.flushHeaders?.();
+
+  session.activeStreams++;
+  session.messageCount++;
+
+  const reqAbortController = new AbortController();
+  let clientDisconnected = false;
+
+  res.on('close', () => {
+    if (!res.writableEnded) {
+      clientDisconnected = true;
+      reqAbortController.abort();
+      session.activeStreams = Math.max(0, session.activeStreams - 1);
     }
+  });
 
-    res.setHeader('Content-Type', 'text/event-stream');
-    res.setHeader('Cache-Control', 'no-cache');
-    res.setHeader('Connection', 'keep-alive');
-    res.flushHeaders?.();
+  // Check configuration upfront
+  if (!isAIConfigured()) {
+    res.write(`data: ${JSON.stringify({ chunk: MISSING_CONFIG_MESSAGE, done: true, error: 'MISSING_API_KEY', sessionId: session.id })}\n\n`);
+    res.write('event: end\ndata: [DONE]\n\n');
+    session.activeStreams = Math.max(0, session.activeStreams - 1);
+    return res.end();
+  }
 
+  try {
     const platformContext = await getLivePlatformContext(message);
     const enrichedQuery = platformContext
       ? `${message}\n\n${platformContext}`
       : message;
 
-    // 1. Try streaming from microservice
+    // 1. Try streaming from microservice if running (fast connect check)
+    let streamedViaMicroservice = false;
     try {
+      const msSignal = AbortSignal.any
+        ? AbortSignal.any([reqAbortController.signal, AbortSignal.timeout(1500)])
+        : reqAbortController.signal;
+
       const aiResponse = await fetch(`${AI_SERVICE_URL}/api/ai/chat/stream`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: enrichedQuery, history, user_role, crop_context }),
-        signal: AbortSignal.timeout(30000),
+        headers: { 'Content-Type': 'application/json', 'X-Session-Id': session.id },
+        body: JSON.stringify({ message: enrichedQuery, history, user_role, crop_context, sessionId: session.id }),
+        signal: msSignal,
       });
 
       if (aiResponse.ok && aiResponse.body) {
         const reader = aiResponse.body.getReader();
         const decoder = new TextDecoder();
         let streamedCount = 0;
-        while (true) {
+        while (!clientDisconnected) {
           const { done, value } = await reader.read();
           if (done) break;
           const chunkStr = decoder.decode(value, { stream: true });
-          if (chunkStr) {
+          if (chunkStr && !clientDisconnected) {
             streamedCount++;
             res.write(chunkStr);
           }
         }
-        if (streamedCount > 0) {
+        if (streamedCount > 0 && !clientDisconnected) {
+          streamedViaMicroservice = true;
+          session.activeStreams = Math.max(0, session.activeStreams - 1);
           return res.end();
         }
       }
-    } catch (serviceErr) {
-      console.warn('Microservice streaming unavailable, attempting direct streaming:', serviceErr.message);
+    } catch (_) {
+      // Fall through to direct streaming
     }
+
+    if (clientDisconnected) return;
 
     // 2. Direct streaming from Gemini in Node
-    const streamedDirect = await streamDirectGemini(enrichedQuery, history, (chunk) => {
-      res.write(`data: ${JSON.stringify({ chunk })}\n\n`);
-    });
+    const streamResult = await streamDirectGemini(
+      enrichedQuery,
+      history,
+      (chunk) => {
+        if (!clientDisconnected) {
+          res.write(`data: ${JSON.stringify({ chunk, done: false, sessionId: session.id })}\n\n`);
+        }
+      },
+      reqAbortController.signal
+    );
 
-    if (streamedDirect) {
-      res.write(`data: ${JSON.stringify({ chunk: '', done: true })}\n\n`);
+    if (clientDisconnected) return;
+
+    if (streamResult.success) {
+      res.write(`data: ${JSON.stringify({ chunk: '', done: true, sessionId: session.id })}\n\n`);
+      res.write('event: end\ndata: [DONE]\n\n');
+      session.activeStreams = Math.max(0, session.activeStreams - 1);
       return res.end();
     }
 
-    // 3. Try standard direct LLM call and stream tokens
-    const directRes = await callDirectLLM(enrichedQuery, history);
-    if (directRes && directRes.reply) {
+    if (streamResult.error) {
+      session.activeStreams = Math.max(0, session.activeStreams - 1);
+      return res.end();
+    }
+
+    // 3. Fallback to standard direct LLM call
+    const directRes = await callDirectLLM(enrichedQuery, history, reqAbortController.signal);
+    if (!clientDisconnected && directRes && directRes.reply) {
       const words = directRes.reply.split(' ');
       for (let i = 0; i < words.length; i += 3) {
+        if (clientDisconnected) break;
         const chunk = words.slice(i, i + 3).join(' ') + ' ';
-        res.write(`data: ${JSON.stringify({ chunk, done: false })}\n\n`);
-        await new Promise(r => setTimeout(r, 15));
+        res.write(`data: ${JSON.stringify({ chunk, done: false, sessionId: session.id })}\n\n`);
+        await new Promise((r) => setTimeout(r, 15));
       }
-      res.write(`data: ${JSON.stringify({ chunk: '', done: true })}\n\n`);
-      return res.end();
+      if (!clientDisconnected) {
+        res.write(`data: ${JSON.stringify({ chunk: '', done: true, sessionId: session.id })}\n\n`);
+        res.write('event: end\ndata: [DONE]\n\n');
+      }
     }
-
-    // 4. Standalone expert streaming fallback
-    const fallback = getFallbackAdvisory(message);
-    const words = fallback.reply.split(' ');
-    for (let i = 0; i < words.length; i += 3) {
-      const chunk = words.slice(i, i + 3).join(' ') + ' ';
-      res.write(`data: ${JSON.stringify({ chunk, done: false })}\n\n`);
-      await new Promise(r => setTimeout(r, 15));
-    }
-    res.write(`data: ${JSON.stringify({ chunk: '', done: true, suggestions: fallback.suggestions })}\n\n`);
-    res.write('event: end\ndata: [DONE]\n\n');
+    session.activeStreams = Math.max(0, session.activeStreams - 1);
     return res.end();
   } catch (error) {
+    if (clientDisconnected || error.name === 'AbortError') return;
     console.error('Error in streamChatWithAI:', error);
-    if (!res.headersSent) {
-      res.status(500).json({ success: false, message: 'Streaming error' });
-    } else {
-      res.write(`data: ${JSON.stringify({ chunk: '⚠️ **AI Service Notice**: An error occurred while generating the response. Please try again.', done: true })}\n\n`);
-      res.end();
-    }
+    res.write(`data: ${JSON.stringify({ chunk: `\n\n⚠️ **AI Service Notice**: Generation error (${error.message}). Please try again.`, done: true, error: true, sessionId: session.id })}\n\n`);
+    res.write('event: end\ndata: [DONE]\n\n');
+    session.activeStreams = Math.max(0, session.activeStreams - 1);
+    res.end();
   }
 };
 
@@ -641,31 +890,41 @@ export const verifyCropImage = async (req, res) => {
 };
 
 /**
- * @desc    Check AI service status
+ * @desc    Check AI service status and configuration readiness
  * @route   GET /api/ai/health
  * @access  Public
  */
 export const checkAIHealth = async (req, res) => {
+  const hasKey = isAIConfigured();
+  let microserviceOnline = false;
+  let microserviceDetails = null;
+
   try {
     const response = await fetch(`${AI_SERVICE_URL}/api/ai/health`, {
-      signal: AbortSignal.timeout(2000),
+      signal: AbortSignal.timeout(1500),
     });
-
     if (response.ok) {
-      const data = await response.json();
-      return res.status(200).json({
-        success: true,
-        aiService: data,
-        status: 'connected',
-      });
+      microserviceDetails = await response.json();
+      microserviceOnline = true;
     }
-  } catch (err) {
-    // Service not running or unreachable
-  }
+  } catch (_) {}
+
+  const activeModel = process.env.GEMINI_MODEL || 'gemini-3-flash-preview';
 
   return res.status(200).json({
     success: true,
-    status: 'standalone_mode',
-    message: 'Backend AI engine operating with built-in domain knowledge models',
+    status: hasKey ? 'ready' : 'configuration_needed',
+    service: 'AgriCycle AI Backend',
+    gemini_configured: hasKey,
+    active_model: activeModel,
+    candidate_models: CANDIDATE_GEMINI_MODELS,
+    ai_microservice: microserviceOnline ? 'connected' : 'offline',
+    microservice_details: microserviceDetails,
+    active_sessions: activeSessions.size,
+    streaming_supported: true,
+    mode: hasKey ? 'live_generative_ai' : 'configuration_required',
+    message: hasKey
+      ? 'AgriCycle AI backend is fully operational with live Gemini generative intelligence.'
+      : 'GEMINI_API_KEY is not configured in server/.env. Add your key and restart the server.',
   });
 };

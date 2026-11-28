@@ -331,8 +331,12 @@ console.log(`📊 Test Results: ${passed} passed, ${failed} failed`);
 console.log('=============================================\n');
 
 if (failed > 0) {
-  process.exit(1);
+  process.exitCode = 1;
 } else {
   console.log('🎉 All test suites passed successfully!\n');
-  process.exit(0);
+  process.exitCode = 0;
 }
+try {
+  const mongoose = (await import('mongoose')).default;
+  await mongoose.disconnect();
+} catch (_) {}
