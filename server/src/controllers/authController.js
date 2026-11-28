@@ -3,6 +3,7 @@ import bcrypt from 'bcryptjs';
 import User from '../models/User.js';
 import { isDBConnected } from '../config/db.js';
 import { memoryStore } from '../utils/memoryStore.js';
+import { sendWelcomeEmail } from '../utils/emailService.js';
 
 /**
  * Generate JSON Web Token
@@ -74,7 +75,20 @@ export const registerUser = async (req, res) => {
           phone: phone || '',
           organization: organization || '',
           location: location || { address: '', lat: 0, lng: 0 },
+          welcomeEmailSent: false,
         });
+
+        // Send welcome email on first sign-up (async, non-blocking)
+        sendWelcomeEmail(user)
+          .then(async (res) => {
+            if (res && res.success) {
+              user.welcomeEmailSent = true;
+              await user.save();
+            }
+          })
+          .catch((err) => {
+            console.error('Welcome email dispatch error:', err.message);
+          });
 
         const token = generateToken(user._id);
 
@@ -120,12 +134,24 @@ export const registerUser = async (req, res) => {
       phone: phone || '',
       organization: organization || '',
       location: location || { address: '', lat: 0, lng: 0 },
+      welcomeEmailSent: false,
       createdAt: new Date().toISOString(),
       matchPassword: async function (pwd) {
         return await bcrypt.compare(pwd, this.password);
       },
     };
     memoryStore.users.push(newUser);
+
+    // Send welcome email on first sign-up (memory store fallback)
+    sendWelcomeEmail(newUser)
+      .then((res) => {
+        if (res && res.success) {
+          newUser.welcomeEmailSent = true;
+        }
+      })
+      .catch((err) => {
+        console.error('Welcome email dispatch error (memory):', err.message);
+      });
 
     const token = generateToken(newUser._id);
     return res.status(201).json({
@@ -244,6 +270,20 @@ export const loginUser = async (req, res) => {
 
     // Generate JWT token
     const token = generateToken(user._id);
+
+    // Deliver welcome email on first sign-in if not yet sent
+    if (!user.welcomeEmailSent) {
+      sendWelcomeEmail(user)
+        .then(async (res) => {
+          if (res && res.success) {
+            user.welcomeEmailSent = true;
+            if (typeof user.save === 'function') {
+              await user.save();
+            }
+          }
+        })
+        .catch((err) => console.error('First-login email error:', err.message));
+    }
 
     return res.status(200).json({
       success: true,
