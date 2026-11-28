@@ -519,20 +519,20 @@
             <span class="helper-text" id="nameHelperText">This name will be your active account identity across the dashboard, listings, and requests.</span>
           </div>
 
-          <!-- Phone or Email Field -->
+          <!-- Email Address Field -->
           <div class="form-group">
-            <label for="userIdentifier">Phone Number or Email</label>
+            <label for="userIdentifier">Email Address</label>
             <div class="input-with-icon">
               <input 
-                type="text" 
+                type="email" 
                 id="userIdentifier" 
-                placeholder="e.g. 98765 43210 or yourname@gmail.com" 
+                placeholder="e.g. yourname@gmail.com" 
                 required 
-                autocomplete="username"
+                autocomplete="email"
               >
-              <span class="input-icon-btn" title="Phone or Email">📱</span>
+              <span class="input-icon-btn" title="Email Address">✉️</span>
             </div>
-            <span class="helper-text">You can sign in with your 10-digit mobile number or registered email.</span>
+            <span class="helper-text">Enter your registered email address.</span>
           </div>
 
           <!-- Password Field with Show/Hide Toggle -->
@@ -640,9 +640,9 @@
         </div>
 
         <div class="form-group-modal">
-          <label for="regIdentifier">Mobile Number or Email *</label>
-          <input type="text" id="regIdentifier" placeholder="e.g. 9876543210 or contact@domain.com" required>
-          <div class="field-hint">Used for receiving transaction alerts & OTP verification</div>
+          <label for="regEmail">Email Address *</label>
+          <input type="email" id="regEmail" placeholder="e.g. contact@domain.com" required autocomplete="email">
+          <div class="field-hint">Used for receiving transaction alerts & account notifications</div>
         </div>
 
         <div class="form-group-modal" style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
@@ -780,7 +780,7 @@
       const pwdInput = document.getElementById("userPassword");
 
       if (!identifier) {
-        showToast("Please enter your phone number or email.", "error");
+        showToast("Please enter your email address.", "error");
         document.getElementById("userIdentifier").focus();
         return;
       }
@@ -893,9 +893,9 @@
     // Forgot password handler
     function handleForgotPassword(event) {
       event.preventDefault();
-      const phoneOrEmail = prompt("Please enter your registered mobile number or email to receive a password reset OTP:");
-      if (phoneOrEmail) {
-        showToast(`A reset OTP has been sent to ${phoneOrEmail}.`, "success");
+      const email = prompt("Please enter your registered email address to receive a password reset link:");
+      if (email) {
+        showToast(`A password reset link has been sent to ${email}.`, "success");
       }
     }
 
@@ -928,14 +928,21 @@
     async function submitCreateAccount(event) {
       event.preventDefault();
       const name = document.getElementById("regFullName").value.trim();
-      const contact = document.getElementById("regIdentifier").value.trim();
+      const email = document.getElementById("regEmail").value.trim().toLowerCase();
       const password = document.getElementById("regPassword").value;
       const role = document.getElementById("regRole").value;
       const district = document.getElementById("regDistrict").value;
       const submitBtn = event.target.querySelector("button[type='submit']");
 
-      if (!name || !contact || !password) {
+      if (!name || !email || !password) {
         showToast("Please fill in all required fields", "error");
+        return;
+      }
+
+      const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+      if (!emailRegex.test(email)) {
+        showToast("Please enter a valid email address.", "error");
+        document.getElementById("regEmail").focus();
         return;
       }
 
@@ -949,11 +956,9 @@
       submitBtn.textContent = "Registering on server...";
 
       try {
-        const isEmail = contact.includes("@");
         const payload = {
           name: name,
-          email: isEmail ? contact.toLowerCase() : `${contact.replace(/[^0-9]/g, '')}@agricycle.in`,
-          phone: contact,
+          email: email,
           password: password,
           role: role === "farmer" ? "generator" : "utilizer",
           location: { address: `${district}, Karnataka`, lat: 12.5242, lng: 76.8958 }
@@ -981,7 +986,7 @@
         // Sync role & fields back to main sign-in form
         selectRole(role);
         document.getElementById("userNameInput").value = name;
-        document.getElementById("userIdentifier").value = contact;
+        document.getElementById("userIdentifier").value = email;
         document.getElementById("userPassword").value = password;
 
         closeCreateAccountModal();

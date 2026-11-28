@@ -25,13 +25,13 @@ const generateToken = (id) => {
  */
 export const registerUser = async (req, res) => {
   try {
-    let { name, email, password, role, phone, organization, location } = req.body;
+    let { name, email, password, role, organization, location } = req.body;
 
     // Validate required fields
     if (!name || !email || !password) {
       return res.status(400).json({
         success: false,
-        message: 'Please provide name, email/phone, and password',
+        message: 'Please provide name, email, and password',
       });
     }
 
@@ -42,28 +42,25 @@ export const registerUser = async (req, res) => {
       });
     }
 
-    // Normalize phone / email
-    const trimmedInput = email.trim();
-    let normalizedEmail = trimmedInput.toLowerCase();
-    if (!normalizedEmail.includes('@')) {
-      const cleanDigits = trimmedInput.replace(/[^0-9]/g, '');
-      normalizedEmail = `${cleanDigits}@agricycle.in`;
-      if (!phone) phone = trimmedInput;
+    // Validate email address format for registration
+    const trimmedEmail = (email || '').trim().toLowerCase();
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!emailRegex.test(trimmedEmail)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please provide a valid email address',
+      });
     }
+    const normalizedEmail = trimmedEmail;
 
     if (isDBConnected()) {
       try {
-        const userExists = await User.findOne({
-          $or: [
-            { email: normalizedEmail },
-            ...(phone ? [{ phone: phone }] : [])
-          ]
-        });
+        const userExists = await User.findOne({ email: normalizedEmail });
 
         if (userExists) {
           return res.status(400).json({
             success: false,
-            message: 'A user with this email or phone already exists',
+            message: 'A user with this email already exists',
           });
         }
 
@@ -72,7 +69,7 @@ export const registerUser = async (req, res) => {
           email: normalizedEmail,
           password,
           role: role || 'generator',
-          phone: phone || '',
+          phone: '',
           organization: organization || '',
           location: location || { address: '', lat: 0, lng: 0 },
           welcomeEmailSent: false,
@@ -101,7 +98,7 @@ export const registerUser = async (req, res) => {
             name: user.name,
             email: user.email,
             role: user.role,
-            phone: user.phone,
+            phone: user.phone || '',
             organization: user.organization,
             location: user.location,
             createdAt: user.createdAt,
@@ -114,12 +111,12 @@ export const registerUser = async (req, res) => {
 
     // Resilient In-Memory Fallback
     const existing = memoryStore.users.find(
-      u => u.email === normalizedEmail || (phone && u.phone === phone)
+      u => u.email.toLowerCase() === normalizedEmail
     );
     if (existing) {
       return res.status(400).json({
         success: false,
-        message: 'A user with this email or phone already exists',
+        message: 'A user with this email already exists',
       });
     }
 
@@ -131,7 +128,7 @@ export const registerUser = async (req, res) => {
       email: normalizedEmail,
       password: hashedPassword,
       role: role || 'generator',
-      phone: phone || '',
+      phone: '',
       organization: organization || '',
       location: location || { address: '', lat: 0, lng: 0 },
       welcomeEmailSent: false,
@@ -163,7 +160,7 @@ export const registerUser = async (req, res) => {
         name: newUser.name,
         email: newUser.email,
         role: newUser.role,
-        phone: newUser.phone,
+        phone: newUser.phone || '',
         organization: newUser.organization,
         location: newUser.location,
         createdAt: newUser.createdAt,
