@@ -64,14 +64,21 @@ npm run dev
 
 ### 4. Running Test Suites
 ```bash
-# Server unit and integration test suite
+# Server unit tests
 cd server
 npm test
+
+# Multi-user shared AI chatbot integration suite
+cd server
+node test/test_shared_chatbot.js
 
 # AI Microservice test suite
 cd ai-service
 python test_ai_service.py
 ```
+
+### 5. AI Chatbot Team Setup
+For detailed setup instructions on running the AI chatbot locally or connecting to a teammate's shared backend, see [server/CHATBOT_SETUP_GUIDE.md](server/CHATBOT_SETUP_GUIDE.md).
 
 ---
 

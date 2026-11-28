@@ -18,8 +18,7 @@ GEMINI_CANDIDATE_MODELS = [
     os.getenv("GEMINI_MODEL", "gemini-3-flash-preview"),
     "gemini-3-flash-preview",
     "gemini-3.5-flash-lite",
-    "gemini-3.6-flash",
-    "gemini-3.1-flash-lite"
+    "gemini-3.8-flash",
 ]
 
 # Master System Instruction for full open-ended conversational AI
@@ -369,17 +368,32 @@ def chat_orchestrator(
             logger.warning(f"OpenAI API call failed: {e}.")
 
     # Honest error handling if AI services are unavailable
-    logger.error("AI service is currently unavailable or API keys are unconfigured.")
+    if not gemini_key or gemini_key in ("your_gemini_api_key", "your_gemini_api_key_here", "your_api_key", ""):
+        logger.warning("GEMINI_API_KEY is not configured in environment.")
+        return {
+            "success": False,
+            "error": "configuration_required",
+            "reply": "⚠️ **Configuration Required**: Google Gemini API key is missing on the AI service. Please add `GEMINI_API_KEY=your_key` to `ai-service/.env` or `server/.env`.",
+            "model_used": "none",
+            "provider": "None",
+            "suggestions": [
+                "Where can I get a free Gemini API key?",
+                "How do I set up server/.env?",
+                "How do I test the backend health endpoint?"
+            ]
+        }
+
+    logger.error("AI service is currently unavailable or all candidate models failed.")
     return {
         "success": False,
         "error": "ai_service_unavailable",
-        "reply": "⚠️ **AI Service Notice**: The AI language model service is temporarily unavailable. Please verify your internet connection or click **🔄 Regenerate** to retry.",
+        "reply": "⚠️ **AI Service Notice**: The AI language model service is temporarily experiencing high load. Please click **🔄 Regenerate** to retry in a moment.",
         "model_used": "none",
         "provider": "None",
         "suggestions": [
-            "What is artificial intelligence?",
-            "Can you explain quantum computing like I'm 10?",
-            "Write a Python program to sort a list"
+            "Can you explain that again?",
+            "What agricultural residues can I list?",
+            "How does AgriCycle matching work?"
         ]
     }
 

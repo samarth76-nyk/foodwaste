@@ -4,6 +4,23 @@
  */
 
 // ==========================================================================
+// 0. Configurable API Base URL (Mode A: Localhost vs Mode B: Shared Team Service)
+// ==========================================================================
+window.getAgriCycleApiBase = function() {
+  if (window.AGRICYCLE_API_BASE) {
+    return String(window.AGRICYCLE_API_BASE).replace(/\/+$/, "");
+  }
+  try {
+    const stored = localStorage.getItem("agricycle_backend_url");
+    if (stored) return String(stored).trim().replace(/\/+$/, "");
+  } catch (_) {}
+  if (window.location.port === "5000" || (window.location.hostname && window.location.hostname !== "localhost" && window.location.hostname !== "127.0.0.1" && window.location.port === "")) {
+    return "";
+  }
+  return "http://localhost:5000";
+};
+
+// ==========================================================================
 // 1. Initial Mock & Persistent Data
 // ==========================================================================
 const DEFAULT_LISTINGS = [
@@ -805,7 +822,7 @@ function setupRequestModal() {
     showToast(`Exchange request ${newReq.id} submitted successfully!`, "success");
 
     // Optional sync with backend if running
-    fetch("http://localhost:5000/api/exchanges", {
+    fetch(`${window.getAgriCycleApiBase()}/api/exchanges`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -1307,7 +1324,7 @@ function initRequestsPage() {
     renderRequests();
 
     // Call backend API if alive
-    fetch(`http://localhost:5000/api/exchanges/${reqId}/status`, {
+    fetch(`${window.getAgriCycleApiBase()}/api/exchanges/${reqId}/status`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ status: newStatus })
@@ -1670,7 +1687,7 @@ function initListWasteForm() {
     showToast("Listing published to AgriCycle marketplace!", "success");
 
     // Optional POST to backend API
-    fetch("http://localhost:5000/api/listings", {
+    fetch(`${window.getAgriCycleApiBase()}/api/listings`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -1769,7 +1786,7 @@ function initListWasteForm() {
 
     try {
       if (flowBar) flowBar.style.width = "65%";
-      const resp = await fetch("http://localhost:5000/api/waste-analysis/analyze-image", {
+      const resp = await fetch(`${window.getAgriCycleApiBase()}/api/waste-analysis/analyze-image`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -1901,7 +1918,7 @@ function initListWasteForm() {
     let report = null;
 
     try {
-      const resp = await fetch("http://localhost:5000/api/waste-analysis/assess", {
+      const resp = await fetch(`${window.getAgriCycleApiBase()}/api/waste-analysis/assess`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -2093,7 +2110,7 @@ function initListWasteForm() {
     };
 
     if (report._id || report.id) {
-      fetch(`http://localhost:5000/api/waste-analysis/${report._id || report.id}/publish-listing`, {
+      fetch(`${window.getAgriCycleApiBase()}/api/waste-analysis/${report._id || report.id}/publish-listing`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -3304,7 +3321,7 @@ function setupAgriBot() {
     if (!cleanQuery && !hasAttachment) return;
 
     const active = getActiveConversation();
-    const API_BASE = window.location.port === "5000" ? "" : "http://localhost:5000";
+    const API_BASE = window.getAgriCycleApiBase();
 
     // 13.1 Handle Document Upload Analysis
     if (hasAttachment) {
@@ -3330,9 +3347,13 @@ function setupAgriBot() {
         const formData = new FormData();
         formData.append("file", file);
         if (cleanQuery) formData.append("message", cleanQuery);
+        formData.append("sessionId", active.id);
 
         const docRes = await fetch(`${API_BASE}/api/ai/document/analyze`, {
           method: "POST",
+          headers: {
+            "X-Session-Id": active.id
+          },
           body: formData,
         });
 
@@ -3364,7 +3385,7 @@ function setupAgriBot() {
         setGeneratingState(false);
         const errEl = document.createElement("div");
         errEl.className = "chat-msg bot";
-        errEl.innerHTML = `<p style="color:var(--rose);">⚠️ <strong>Document Analysis Notice:</strong> Failed to analyze document (${escapeHtml(docErr.message)}). Please verify document format and try again.</p>`;
+        errEl.innerHTML = `<p style="color:var(--rose);">⚠️ <strong>Document Analysis Notice:</strong> Failed to analyze document (${escapeHtml(docErr.message)}). Please verify document format and backend connection.</p>`;
         msgContainer.appendChild(errEl);
       }
 
@@ -3417,11 +3438,15 @@ function setupAgriBot() {
     try {
       const streamRes = await fetch(`${API_BASE}/api/ai/chat/stream`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "X-Session-Id": active.id
+        },
         signal: activeAbortController.signal,
         body: JSON.stringify({
           message: queryPayload,
-          history: historyPayload
+          history: historyPayload,
+          sessionId: active.id
         })
       });
 
@@ -3535,11 +3560,15 @@ function setupAgriBot() {
       try {
         const fbRes = await fetch(`${API_BASE}/api/ai/chat`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            "X-Session-Id": active.id
+          },
           signal: activeAbortController.signal,
           body: JSON.stringify({
             message: queryPayload,
-            history: historyPayload
+            history: historyPayload,
+            sessionId: active.id
           })
         });
 
@@ -3574,7 +3603,7 @@ function setupAgriBot() {
         const errEl = document.createElement("div");
         errEl.className = "chat-msg bot";
         errEl.innerHTML = `
-          <p style="color:var(--rose);">⚠️ <strong>Service Notice:</strong> Could not connect to the AgriCycle AI backend. Please ensure the backend server is running on port 5000.</p>
+          <p style="color:var(--rose);">⚠️ <strong>Service Notice:</strong> Could not connect to the AgriCycle AI backend (${escapeHtml(API_BASE || window.location.origin)}). Please ensure the backend server is running on port 5000 (<code>npm start</code> in <code>server/</code>).</p>
         `;
         msgContainer.appendChild(errEl);
       }
@@ -3639,7 +3668,7 @@ function setupAgriBot() {
     handleUserQuery(val);
   });
 
-  input?.addEventListener("keypress", e => {
+  input?.addEventListener("keydown", e => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       if (isGenerating) return;
