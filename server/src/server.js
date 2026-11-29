@@ -69,8 +69,11 @@ app.use(express.json());
 app.use((req, res, next) => {
   if (req.path.startsWith('/api/ai')) {
     const timestamp = new Date().toLocaleTimeString('en-US', { hour12: false });
-    const clientIp = req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown';
-    console.log(`📡 [${timestamp}] Incoming AI Request: ${req.method} ${req.path} (from ${String(clientIp).split(',')[0].trim()})`);
+    let clientIp = 'client';
+    try {
+      clientIp = req.headers?.['x-forwarded-for'] || (req.socket && req.socket.remoteAddress) || 'client';
+    } catch (_) {}
+    console.log(`📡 [${timestamp}] Incoming AI Request: ${req.method} ${req.path} (${String(clientIp).split(',')[0].trim()})`);
   }
   next();
 });
