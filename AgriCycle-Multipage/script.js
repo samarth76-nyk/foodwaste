@@ -8,16 +8,25 @@
 // ==========================================================================
 window.getAgriCycleApiBase = function() {
   if (window.AGRICYCLE_API_BASE) {
-    return String(window.AGRICYCLE_API_BASE).replace(/\/+$/, "");
+    return String(window.AGRICYCLE_API_BASE).trim().replace(/\/+$/, "");
   }
   try {
     const stored = localStorage.getItem("agricycle_backend_url");
-    if (stored) return String(stored).trim().replace(/\/+$/, "");
+    if (stored && String(stored).trim()) {
+      return String(stored).trim().replace(/\/+$/, "");
+    }
   } catch (_) {}
-  if (window.location.port === "5000" || (window.location.hostname && window.location.hostname !== "localhost" && window.location.hostname !== "127.0.0.1" && window.location.port === "")) {
+  if (window.location.port === "5000") {
     return "";
   }
-  return "http://localhost:5000";
+  const cfg = window.AGRICYCLE_CONFIG || {};
+  if (cfg.USE_SHARED_BACKEND && cfg.SHARED_BACKEND_URL && cfg.SHARED_BACKEND_URL.startsWith("http")) {
+    return String(cfg.SHARED_BACKEND_URL).trim().replace(/\/+$/, "");
+  }
+  if (window.location.hostname && window.location.hostname !== "localhost" && window.location.hostname !== "127.0.0.1" && window.location.port === "") {
+    return "";
+  }
+  return cfg.LOCAL_BACKEND_URL || "http://localhost:5000";
 };
 
 // ==========================================================================
@@ -2885,7 +2894,7 @@ function setupAgriBot() {
     // 7.1 Extract code blocks first to protect code contents
     const codeBlocks = [];
     let text = raw.replace(/```([a-zA-Z0-9_\-\+]*)\n?([\s\S]*?)```/g, (match, lang, code) => {
-      const ph = `__CODE_BLOCK_${codeBlocks.length}__`;
+      const ph = `@@AGRI_CODE_BLOCK_${codeBlocks.length}@@`;
       codeBlocks.push({ lang: (lang || "code").trim(), code: code.trim() });
       return ph;
     });
@@ -2921,10 +2930,10 @@ function setupAgriBot() {
     // 7.5 Blockquotes
     text = text.replace(/^> (.*?)$/gm, '<blockquote>$1</blockquote>');
 
-    // 7.6 Inline code
+    // 7.6 Inline code (using non-markdown tokens so bold/italic regex doesn't match placeholders)
     const inlineCodes = [];
     text = text.replace(/`([^`\n]+)`/g, (match, code) => {
-      const ph = `__INLINE_CODE_${inlineCodes.length}__`;
+      const ph = `@@AGRI_INLINE_CODE_${inlineCodes.length}@@`;
       inlineCodes.push(code);
       return ph;
     });
@@ -2937,7 +2946,7 @@ function setupAgriBot() {
 
     // 7.8 Restore inline code
     inlineCodes.forEach((ic, idx) => {
-      text = text.replace(`__INLINE_CODE_${idx}__`, `<code>${ic}</code>`);
+      text = text.replaceAll(`@@AGRI_INLINE_CODE_${idx}@@`, `<code>${escapeHtml(ic)}</code>`);
     });
 
     // 7.9 Unordered lists
@@ -2969,7 +2978,7 @@ function setupAgriBot() {
 
     // 7.12 Restore code blocks
     codeBlocks.forEach((cb, idx) => {
-      const ph = `__CODE_BLOCK_${idx}__`;
+      const ph = `@@AGRI_CODE_BLOCK_${idx}@@`;
       const escaped = escapeHtml(cb.code);
       const langLabel = (cb.lang || "code").toUpperCase();
       const blockHtml = `
@@ -2981,7 +2990,7 @@ function setupAgriBot() {
           <pre><code class="language-${cb.lang}">${escaped}</code></pre>
         </div>
       `.trim();
-      text = text.replace(ph, blockHtml);
+      text = text.replaceAll(ph, blockHtml);
     });
 
     return text;
@@ -3603,8 +3612,13 @@ function setupAgriBot() {
         hideTypingIndicator();
         const errEl = document.createElement("div");
         errEl.className = "chat-msg bot";
+        const isRemoteShared = API_BASE.startsWith("http") && !API_BASE.includes("localhost") && !API_BASE.includes("127.0.0.1");
+        const connectionAdvice = isRemoteShared
+          ? `Could not reach the shared AgriCycle AI backend (<code>${escapeHtml(API_BASE)}</code>). The service may be starting up from a free-tier sleep state or experiencing a temporary network issue. Please wait a few moments and try again.`
+          : `Could not connect to the local AgriCycle backend (<code>${escapeHtml(API_BASE || window.location.origin)}</code>). Please ensure your local backend is running (<code>npm start</code> in <code>server/</code>).`;
+
         errEl.innerHTML = `
-          <p style="color:var(--rose);">⚠️ <strong>Service Notice:</strong> Could not connect to the AgriCycle AI backend (${escapeHtml(API_BASE || window.location.origin)}). Please ensure the backend server is running on port 5000 (<code>npm start</code> in <code>server/</code>).</p>
+          <p style="color:var(--rose);">⚠️ <strong>Service Notice:</strong> ${connectionAdvice}</p>
         `;
         msgContainer.appendChild(errEl);
       }

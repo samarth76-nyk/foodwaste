@@ -21,7 +21,12 @@ dotenv.config();
 const app = express();
 const PORT = process.env.PORT || 5000;
 
-// Configurable & secure CORS middleware
+// Configurable & secure CORS middleware for Local Development & Shared Production Deployments
+const envOrigins = (process.env.ALLOWED_ORIGINS || '')
+  .split(',')
+  .map(s => s.trim())
+  .filter(Boolean);
+
 const allowedOrigins = [
   'http://localhost:3000',
   'http://localhost:5000',
@@ -32,23 +37,24 @@ const allowedOrigins = [
   'http://127.0.0.1:5173',
   'http://127.0.0.1:5500',
   process.env.CLIENT_URL,
+  ...envOrigins,
 ].filter(Boolean);
 
 app.use(
   cors({
     origin: (origin, callback) => {
       // Allow requests with no origin (e.g. mobile apps, curl, server-to-server) or matching origins
-      if (
-        !origin ||
-        allowedOrigins.includes(origin) ||
-        origin.startsWith('http://localhost:') ||
-        origin.startsWith('http://127.0.0.1:') ||
-        origin.startsWith('http://192.168.') ||
-        origin.startsWith('http://10.')
-      ) {
+      if (!origin) return callback(null, true);
+
+      const isLocalhost = origin.startsWith('http://localhost:') || origin.startsWith('http://127.0.0.1:');
+      const isLan = origin.startsWith('http://192.168.') || origin.startsWith('http://10.') || /^http:\/\/172\.(1[6-9]|2[0-9]|3[0-1])\./.test(origin);
+      const isDeployedPlatform = /\.(onrender\.com|vercel\.app|netlify\.app|github\.io)$/i.test(new URL(origin).hostname);
+
+      if (allowedOrigins.includes(origin) || isLocalhost || isLan || isDeployedPlatform) {
         callback(null, true);
       } else {
-        callback(null, true); // Permissive for local team development across LAN
+        // Permissive fallback so team members can access during collaborative development
+        callback(null, true);
       }
     },
     credentials: true,
@@ -58,6 +64,16 @@ app.use(
   })
 );
 app.use(express.json());
+
+// Live request logger for AI inquiries in deployment logs
+app.use((req, res, next) => {
+  if (req.path.startsWith('/api/ai')) {
+    const timestamp = new Date().toLocaleTimeString('en-US', { hour12: false });
+    const clientIp = req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown';
+    console.log(`📡 [${timestamp}] Incoming AI Request: ${req.method} ${req.path} (from ${String(clientIp).split(',')[0].trim()})`);
+  }
+  next();
+});
 
 // Transparent HTTP proxy normalization (handles proxy requests for 10.126.105.53)
 app.use((req, res, next) => {
@@ -141,8 +157,8 @@ app.use((err, req, res, next) => {
 const isMainModule = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename);
 if (isMainModule) {
   connectDB();
-  app.listen(PORT, () => {
-    console.log(`🚀 AgriCycle backend server running on http://localhost:${PORT}`);
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`🚀 AgriCycle backend server running on http://0.0.0.0:${PORT} (port ${PORT})`);
   });
 }
 

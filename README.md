@@ -72,6 +72,10 @@ npm test
 cd server
 node test/test_shared_chatbot.js
 
+# Consolidated shared team mode simulation test
+cd server
+node test/test_shared_team_mode.js
+
 # AI Microservice test suite
 cd ai-service
 python test_ai_service.py
