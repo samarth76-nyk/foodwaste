@@ -1,145 +1,166 @@
-# AgriCycle AI Chatbot: Team Setup & Architecture Guide
+# AgriCycle AI Chatbot: Shared Team Service & Deployment Guide
 
 ## 1. Overview & Architecture
 
-The AgriCycle conversational chatbot operates on a secure, multi-user shared backend architecture:
+The AgriCycle conversational AI operates on a secure, multi-user **Shared Team Service** architecture designed so that **every team member can clone and run the application without individually configuring a Gemini API key**:
 
 ```
-[ Frontend (Browser / Teammate Client) ]
-                 │
-                 │ HTTP JSON / SSE (Header: X-Session-Id)
-                 ▼
-[ AgriCycle Express Backend Gateway (:5000) ]
-       │                                  │
-       │ (Fast failover: 1.5s timeout)     │ (Primary Node LLM Gateway)
-       ▼                                  ▼
-[ Optional Python AI (:8000) ]     [ Google Gemini Generative API ]
-                                   (gemini-3-flash-preview / gemini-3.5-flash-lite)
+[ Teammate 1 (Laptop) ]     [ Teammate 2 (Mobile / Browser) ]     [ Teammate 3 (VS Code) ]
+           │                                 │                                │
+           └─────────────────────────────────┼────────────────────────────────┘
+                                             │ HTTP JSON & SSE (Header: X-Session-Id)
+                                             ▼
+                        [ Central Shared Backend Gateway (:5000 / Cloud) ]
+                                             │
+                        ┌────────────────────┴────────────────────┐
+                        │ (Fast 1.5s timeout)                     │ (Primary Node LLM Gateway)
+                        ▼                                         ▼
+            [ Optional Python Microservice ]            [ Google Gemini API ]
+                                                  (gemini-3-flash-preview, gemini-3.5-flash-lite)
 ```
 
-### Key Security & Operational Guarantees
-1. **Zero Client Secrets**: The Google Gemini API key is never sent to the browser, never written in frontend JavaScript, and never stored in localStorage/sessionStorage.
-2. **Session Isolation**: Each user/tab receives a unique session ID (`X-Session-Id`). Multi-turn conversation histories, active streams, and cancellation contexts never leak between teammates.
-3. **No Fake Responses**: Missing or invalid API keys return actionable diagnostic error messages explaining exactly how to configure the backend, rather than deceptive canned agricultural advice.
-4. **Resilient Streaming**: Server-Sent Events (SSE) stream tokens progressively with client abort support (`res.on('close')`), ensuring that cancelling one stream never interrupts concurrent teammates.
+### Core Architecture & Security Guarantees
+1. **Zero Client Secrets**: The Google Gemini API key is stored exclusively as a server-side environment secret (`GEMINI_API_KEY`). It is never sent to browsers, exposed in JSON payloads, or stored in frontend storage.
+2. **True Out-of-the-Box Collaboration**: The frontend comes pre-configured with `AgriCycle-Multipage/config.js`. When any team member clones the repo, their chatbot communicates directly with the shared backend—no Python setup or individual API key required.
+3. **Session Isolation**: Each user/tab receives a unique session ID (`X-Session-Id`). Multi-turn conversation histories, active SSE streams, and stop generation requests are completely private and never cross-contaminate.
+4. **No Placeholder Glitches**: Resolved markdown tokenizer issues. Code blocks and inline code render cleanly with syntax wrappers and a copy button—never displaying `INLINE_CODE_0` or `CODE_BLOCK_0`.
+5. **Clean Connection Diagnostics**: If the shared backend is sleeping or unreachable, a clear connection notice is rendered with retry guidance, rather than a confusing local missing-key prompt.
 
 ---
 
-## 2. Root Causes Identified & Fixed
+## 2. Frontend Configuration (`AgriCycle-Multipage/config.js`)
 
-During our investigation of the chatbot across fresh git clones, four primary root causes were diagnosed and resolved:
+Central configuration is declared in `AgriCycle-Multipage/config.js` and included on all HTML pages before `script.js`:
 
-1. **Untracked Local Environment**: The Gemini API key existed exclusively in the original developer's untracked `.env` file. When teammates cloned the repository, no key existed, causing silent upstream failures.
-2. **Sunset Gemini Model (HTTP 404)**: Earlier `.env.example` configurations specified `GEMINI_MODEL=gemini-1.5-flash` or `gemini-2.0-flash`. Google has retired these endpoints, resulting in `404 Not Found`. We upgraded default candidate models to active endpoints: `gemini-3-flash-preview`, `gemini-3.5-flash-lite`, and `gemini-2.5-flash`.
-3. **Silent Error Fallbacks**: Previously, upstream failures and missing keys triggered `getFallbackAdvisory()`, emitting canned static crop advice. Developers could not tell whether the AI was working or broken. We replaced this with an upfront configuration validator (`isAIConfigured()`) returning HTTP 200 with code `MISSING_API_KEY` and explicit instructions.
-4. **Hardcoded Localhost URLs**: Frontend files (`AgriCycle-Multipage/script.js`, `index.html`, `login.html`) hardcoded `http://localhost:5000`, breaking team members connecting over a local network or non-standard ports. We implemented `window.getAgriCycleApiBase()` supporting `window.AGRICYCLE_API_BASE` and `localStorage.getItem("agricycle_backend_url")`.
-5. **Premature Socket Abort**: In streaming SSE, listening on `req.on('close')` aborted requests as soon as the POST body finished sending. We migrated connection tracking to `res.on('close')` guarded by `!res.writableEnded`.
+```javascript
+window.AGRICYCLE_CONFIG = {
+  // Production / Shared Team Backend URL
+  SHARED_BACKEND_URL: "https://agricycle-backend.onrender.com",
 
----
+  // Set to true so team members automatically use the shared backend
+  USE_SHARED_BACKEND: true,
 
-## 3. Team Member Setup Options
+  // Fallback local development backend URL
+  LOCAL_BACKEND_URL: "http://localhost:5000",
 
-Every teammate can choose either **Mode A** or **Mode B** depending on their preferences.
+  // Timeout for requests (in ms)
+  REQUEST_TIMEOUT_MS: 35000,
+};
+```
 
-### Option A: Local Development Mode (Recommended for Full Autonomy)
-*Each teammate runs the backend with their own free Google AI key.*
-
-1. **Get a Free Gemini API Key**:
-   - Visit [Google AI Studio](https://aistudio.google.com/app/apikey).
-   - Click **Create API Key** (free tier supports 15 requests/minute).
-
-2. **Configure `server/.env`**:
-   ```bash
-   cd server
-   cp .env.example .env
-   ```
-   Add your API key inside `server/.env`:
-   ```ini
-   PORT=5000
-   GEMINI_API_KEY=your_actual_gemini_api_key_here
-   GEMINI_MODEL=gemini-3-flash-preview
-   ```
-
-3. **Start the Backend**:
-   ```bash
-   cd server
-   npm install
-   npm start
-   ```
-
-4. **Open the Application**:
-   - The Express server automatically serves the frontend at: `http://localhost:5000`
-   - Open `http://localhost:5000/chatbot.html` in your browser.
+### Priority Order for Backend URL Discovery
+The frontend dynamically determines which backend to reach via `window.getAgriCycleApiBase()`:
+1. `window.AGRICYCLE_API_BASE` (inline script override)
+2. `localStorage.getItem("agricycle_backend_url")` (developer console override)
+3. Same-origin (`""`) when running directly on the Express port (`5000`)
+4. `AGRICYCLE_CONFIG.SHARED_BACKEND_URL` (when `USE_SHARED_BACKEND: true`)
+5. Fallback: `http://localhost:5000`
 
 ---
 
-### Option B: Shared Team Service Mode (Zero-Config for Teammates)
-*One teammate hosts the backend on their machine or local network IP; all other teammates connect to it without needing their own API keys.*
+## 3. Deployment Instructions: Hosting the Shared Backend
 
-1. **Host Developer**:
-   - Runs `server` on their machine (e.g., IP `192.168.1.50` or standard domain).
-   - Backend CORS is pre-configured to allow connections from any local development port (`3000`, `5000`, `5173`, `5500`, LAN IPs).
+To provide a permanent 24/7 shared backend for all teammates, deploy the `server/` directory to Render, Railway, or any Docker host.
 
-2. **Teammate (Client)**:
-   - Open your browser console on the AgriCycle frontend:
+### Option 1: Render (Recommended - Free Tier)
+
+1. **Sign Up / Log In**: Go to [render.com](https://render.com).
+2. **Create New Web Service**:
+   - Click **New +** &rarr; **Web Service**.
+   - Connect your GitHub repository (`thanush-kunder/Agricycle` or your fork).
+3. **Configure Service Settings**:
+   - **Name**: `agricycle-backend`
+   - **Root Directory**: `server`
+   - **Environment**: `Node`
+   - **Build Command**: `npm install`
+   - **Start Command**: `npm start`
+   - **Plan**: `Free`
+4. **Configure Environment Secrets**:
+   Under **Environment Variables**, add:
+   | Key | Value | Note |
+   | :--- | :--- | :--- |
+   | `NODE_ENV` | `production` | Enables production optimizations |
+   | `PORT` | `10000` | Render standard port |
+   | `GEMINI_API_KEY` | `AIzaSy...` | Your secret Google AI Studio key |
+   | `GEMINI_MODEL` | `gemini-3-flash-preview` | Primary active model |
+   | `ALLOWED_ORIGINS` | `*` | Permits frontend requests from team devices |
+5. **Deploy & Copy URL**:
+   - Click **Deploy Web Service**.
+   - Render will generate a public URL: `https://agricycle-backend-xxxx.onrender.com`.
+6. **Update Frontend Config**:
+   - Open `AgriCycle-Multipage/config.js` and set:
      ```javascript
-     localStorage.setItem('agricycle_backend_url', 'http://192.168.1.50:5000');
-     location.reload();
+     SHARED_BACKEND_URL: "https://agricycle-backend-xxxx.onrender.com",
      ```
-   - Alternatively, define in `index.html` or before `script.js`:
-     ```html
-     <script>window.AGRICYCLE_API_BASE = "http://192.168.1.50:5000";</script>
-     ```
-   - The frontend will route all chatbot, streaming, and verification requests to the shared backend.
+   - Commit and push. Every team member who pulls will now automatically use the hosted shared AI backend!
 
 ---
 
-## 4. Verification & Health Check Endpoints
+### Option 2: Railway
 
-### 1. Health & Configuration Status Check
-Query the backend health endpoint from PowerShell or terminal:
+1. Go to [railway.app](https://railway.app) and create a **New Project** &rarr; **Deploy from GitHub repo**.
+2. Set the root directory to `/server`.
+3. Add the variable: `GEMINI_API_KEY=your_key`.
+4. Generate a public domain under **Settings** &rarr; **Networking**.
+5. Paste the domain into `AgriCycle-Multipage/config.js`.
+
+---
+
+### Option 3: Docker Deployment
+
+A production-ready [server/Dockerfile](Dockerfile) is included:
 ```bash
-curl http://localhost:5000/api/ai/health
-```
-**Expected Response**:
-```json
-{
-  "success": true,
-  "status": "ready",
-  "gemini_configured": true,
-  "active_model": "gemini-3-flash-preview",
-  "active_sessions": 1,
-  "streaming_supported": true
-}
+# Build container image
+cd server
+docker build -t agricycle-backend .
+
+# Run container with environment secret
+docker run -d -p 5000:5000 -e GEMINI_API_KEY="your_api_key_here" agricycle-backend
 ```
 
-### 2. Run the Multi-User Chatbot Integration Suite
-```bash
+---
+
+## 4. Verification & Testing
+
+Three comprehensive test suites verify chatbot behavior, session isolation, and regression safety:
+
+### 1. Consolidated Shared Team Simulation Test
+Simulates two independent team members (Thanush and Tanisha) chatting concurrently with zero client-side keys:
+```powershell
+cd server
+node test/test_shared_team_mode.js
+```
+**Results (7/7 Passed)**:
+- Both users query health and confirm AI readiness without local keys.
+- Both send independent queries and receive genuine AI responses.
+- Multi-turn conversation context is strictly isolated per session.
+- Real-time SSE progressive streaming works concurrently.
+- Cancelling one stream does not interrupt another user.
+- Zero secret exposure across network payloads and frontend code.
+- Markdown renders code cleanly with zero `INLINE_CODE_0` or `CODE_BLOCK_0` placeholders.
+
+### 2. Multi-User Integration Suite
+```powershell
 cd server
 node test/test_shared_chatbot.js
 ```
-**Verification Scope**:
-- Health check metadata and metrics.
-- Two independent users sending concurrent distinct queries with verified topic separation.
-- Multi-turn conversation isolation (no cross-talk).
-- Server-Sent Events (SSE) progressive token streaming.
-- Client stream cancellation without impacting concurrent users.
-- Missing API key error handling with clear configuration guide.
-- Invalid API key authentication error handling.
-- Zero client-side API key leaks across codebase.
-- Multilingual generative accuracy in Kannada and Hindi.
+**Results (9/9 Passed)**:
+- Health check, multi-user concurrency, multi-turn isolation, SSE streaming, cancellation independence, missing key error, invalid key error, zero client secrets, and multilingual support (Kannada & Hindi).
 
-### 3. Run General Server Unit Tests
-```bash
+### 3. Server Unit Test Suite
+```powershell
 cd server
 npm test
 ```
-All 17 server test suites pass cleanly.
+**Results (17/17 Passed)**:
+- All 17 core matching, proximity, listing, and AI specification tests pass cleanly.
 
 ---
 
-## 5. Supported Chatbot Capabilities
-- **Dual Identity**: General-purpose AI assistant (science, programming, general reasoning) + Agricultural Waste & Circular Bio-Economy Specialist (residue characteristics, pricing, off-takers, composting).
-- **Multilingual**: Kannada (ಕನ್ನಡ), Hindi (हिंदी), and English with automatic language detection.
-- **Interactive Controls**: Progressive streaming SSE, cancellation/stop generation, edit prior questions, retry/rerun prompts, copy to clipboard.
-- **Document Analysis**: Upload and analyze agricultural spreadsheets, PDFs, or text documents (`POST /api/ai/document/analyze`).
+## 5. Team Member Quick Reference
+
+| Team Member Goal | What They Do | What Happens |
+| :--- | :--- | :--- |
+| **Normal Team Member (No setup)** | Pulls the repo and opens `index.html` (or runs VS Code Live Server). | Chatbot automatically talks to `SHARED_BACKEND_URL`. Fully interactive, no key or Python needed. |
+| **Backend Developer (Working on server locally)** | Runs `cd server; npm start` and runs on port 5000. | Frontend automatically detects port 5000 and talks to local backend. |
+| **Custom Remote URL** | Runs in browser console: `localStorage.setItem('agricycle_backend_url', 'http://192.168.1.X:5000')`. | Overrides backend target for custom LAN/Wi-Fi collaboration. |

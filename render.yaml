@@ -1,0 +1,21 @@
+# Render Blueprint Specification for AgriCycle Shared Backend
+services:
+  - type: web
+    name: agricycle-backend
+    runtime: node
+    rootDir: server
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 10000
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3-flash-preview
+      - key: ALLOWED_ORIGINS
+        value: "*"
