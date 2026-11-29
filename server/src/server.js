@@ -65,6 +65,16 @@ app.use(
 );
 app.use(express.json());
 
+// Live request logger for AI inquiries in deployment logs
+app.use((req, res, next) => {
+  if (req.path.startsWith('/api/ai')) {
+    const timestamp = new Date().toLocaleTimeString('en-US', { hour12: false });
+    const clientIp = req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown';
+    console.log(`📡 [${timestamp}] Incoming AI Request: ${req.method} ${req.path} (from ${String(clientIp).split(',')[0].trim()})`);
+  }
+  next();
+});
+
 // Transparent HTTP proxy normalization (handles proxy requests for 10.126.105.53)
 app.use((req, res, next) => {
   if (req.url.startsWith('http://') || req.url.startsWith('https://')) {

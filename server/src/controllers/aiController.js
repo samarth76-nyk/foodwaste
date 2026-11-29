@@ -504,6 +504,8 @@ export const chatWithAI = async (req, res) => {
       });
     }
 
+    console.log(`💬 [AgriBot Chat] Session (${session.id}): "${message.slice(0, 80).replace(/\n/g, ' ')}${message.length > 80 ? '...' : ''}"`);
+
     // Check configuration upfront
     if (!isAIConfigured()) {
       return res.status(200).json({
@@ -554,6 +556,7 @@ export const chatWithAI = async (req, res) => {
     // 2. Direct Node.js LLM call
     const directRes = await callDirectLLM(enrichedQuery, history);
     directRes.sessionId = session.id;
+    console.log(`✅ [AgriBot Chat] Generated response using ${directRes.model_used || 'Gemini'} (${session.id})`);
     return res.status(200).json(directRes);
   } catch (error) {
     console.error('Error in chatWithAI controller:', error);
@@ -588,6 +591,8 @@ export const streamChatWithAI = async (req, res) => {
   res.setHeader('X-Session-Id', session.id);
   res.flushHeaders?.();
 
+  console.log(`🌊 [AgriBot Stream] Session (${session.id}): "${message.slice(0, 80).replace(/\n/g, ' ')}${message.length > 80 ? '...' : ''}"`);
+
   session.activeStreams++;
   session.messageCount++;
 
@@ -599,6 +604,7 @@ export const streamChatWithAI = async (req, res) => {
       clientDisconnected = true;
       reqAbortController.abort();
       session.activeStreams = Math.max(0, session.activeStreams - 1);
+      console.log(`⏹️ [AgriBot Stream] Client aborted generation (${session.id})`);
     }
   });
 
@@ -673,6 +679,7 @@ export const streamChatWithAI = async (req, res) => {
       res.write(`data: ${JSON.stringify({ chunk: '', done: true, sessionId: session.id })}\n\n`);
       res.write('event: end\ndata: [DONE]\n\n');
       session.activeStreams = Math.max(0, session.activeStreams - 1);
+      console.log(`🏁 [AgriBot Stream] Completed delivering stream to (${session.id})`);
       return res.end();
     }
 
