@@ -35,7 +35,7 @@ Central configuration is declared in `AgriCycle-Multipage/config.js` and include
 ```javascript
 window.AGRICYCLE_CONFIG = {
   // Production / Shared Team Backend URL
-  SHARED_BACKEND_URL: "https://agricycle-backend.onrender.com",
+  SHARED_BACKEND_URL: "https://agricycle-backend-4sp5.onrender.com",
 
   // Set to true so team members automatically use the shared backend
   USE_SHARED_BACKEND: true,

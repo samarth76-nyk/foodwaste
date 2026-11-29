@@ -14,7 +14,7 @@
   window.AGRICYCLE_CONFIG = {
     // Shared hosted backend URL (Render, Railway, or team host)
     // Team members automatically communicate with this backend without configuring local keys
-    SHARED_BACKEND_URL: "https://agricycle-backend.onrender.com",
+    SHARED_BACKEND_URL: "https://agricycle-backend-4sp5.onrender.com",
 
     // Set to true to automatically use SHARED_BACKEND_URL when not running on the local backend port (5000)
     USE_SHARED_BACKEND: true,
