@@ -728,8 +728,28 @@ function initBrowsePage() {
     updateMapMarkers(filtered);
   }
 
-  setupMap();
-  renderListings();
+  // Handle URL query parameters (e.g. from AgriBot links: browse.html?search=Paddy%20Straw&id=6614b0000000000000000001)
+  try {
+    const urlParams = new URLSearchParams(window.location.search);
+    const qParam = urlParams.get("search") || urlParams.get("q");
+    const locParam = urlParams.get("location") || urlParams.get("loc");
+    const idParam = urlParams.get("id");
+
+    if (qParam && searchInput) searchInput.value = qParam;
+    if (locParam && locationInput) locationInput.value = locParam;
+
+    setupMap();
+    renderListings();
+
+    if (idParam) {
+      setTimeout(() => {
+        window.openRequestModal?.(idParam);
+      }, 350);
+    }
+  } catch (_) {
+    setupMap();
+    renderListings();
+  }
 
   [searchInput, locationInput].forEach(el => el?.addEventListener("input", renderListings));
   sortSelect?.addEventListener("change", renderListings);
@@ -751,7 +771,12 @@ function setupRequestModal() {
   const form = document.getElementById("requestForm");
 
   window.openRequestModal = function(listingId) {
-    const item = listings.find(x => x.id === listingId);
+    const item = listings.find(x =>
+      x.id === listingId ||
+      x._id === listingId ||
+      (x.id && listingId && String(x.id).toLowerCase() === String(listingId).toLowerCase()) ||
+      (x.name && listingId && (listingId.toLowerCase().includes(x.name.toLowerCase()) || x.name.toLowerCase().includes(listingId.toLowerCase())))
+    );
     if (!item) return;
     activeListingForModal = item;
 
@@ -2930,6 +2955,13 @@ function setupAgriBot() {
       }
       table += '</tbody></table></div>';
       return table;
+    });
+
+    // 7.4.1 Markdown Links [text](url)
+    text = text.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (match, linkText, url) => {
+      const isExternal = url.startsWith('http://') || url.startsWith('https://');
+      const targetAttr = isExternal ? ' target="_blank" rel="noopener noreferrer"' : '';
+      return `<a href="${url}"${targetAttr} class="chat-inline-link">${linkText} ↗</a>`;
     });
 
     // 7.5 Headings
