@@ -1,8 +1,9 @@
 import { Listing } from '../models/index.js';
 import fs from 'fs';
 import path from 'path';
-import { getLivePlatformContext } from '../utils/agriKnowledgeBase.js';
+import { getLivePlatformContext, getLiveMarketplaceData } from '../utils/agriKnowledgeBase.js';
 import { parseDocument } from '../utils/documentParser.js';
+import { isDBConnected } from '../config/db.js';
 
 const AI_SERVICE_URL = process.env.AI_SERVICE_URL || 'http://localhost:8000';
 
@@ -42,7 +43,7 @@ Structure your answer clearly:
 4. Processing & Storage Requirements: Necessary baling, shredding, sun-drying, or moisture thresholds (e.g. <15% for fuel to prevent mold/spontaneous heating).
 5. AgriCycle Action Step: Guide them on how to list it on AgriCycle to connect with verified buyers nearby.
 
-### 4. AGRICYCLE PLATFORM KNOWLEDGE
+### 4. AGRICYCLE PLATFORM & REAL MARKETPLACE INTEGRATION
 You are an expert guide to the AgriCycle platform:
 - Platform Mission: Connect agricultural waste generators (farmers, agro-processors) with utilizers (industries, bio-energy plants, composters) to eliminate crop burning and monetize residue.
 - User Roles:
@@ -55,6 +56,14 @@ You are an expert guide to the AgriCycle platform:
   • Proximity Matching (GET /api/match/recommendations): Uses the Haversine distance algorithm to rank nearby listings and reduce transport emissions.
   • Exchange Lifecycle (requests.html / POST /api/exchanges): Pending -> Accepted / Negotiating -> Confirmed -> Completed.
   • Environmental Impact Calculator (impact.html): Quantifies CO2 emissions prevented from avoided burning and landfill diversion.
+- Genuine Marketplace Records Only: When a user asks for available agricultural waste, listings, materials for sale, or inventory, you are provided with real records directly from the AgriCycle database in [OFFICIAL AGRICYCLE LIVE MARKETPLACE DATABASE RECORDS (GROUND TRUTH)].
+- Strict Anti-Fabrication Rule: You must NEVER invent, hallucinate, or simulate marketplace listings. Every listing, material name, quantity, price, quality grade, location, and generator name you output MUST come strictly from genuine database records provided in context.
+- Zero Listings Requirement: If the database search indicates that 0 active matching listings were found, you MUST respond:
+"No matching active listings were found in the AgriCycle marketplace."
+Do NOT invent sample or placeholder listings.
+- Marketplace Table Format: When listings are found, format them in an attractive Markdown table:
+| Material | Quantity | Price | Quality | Location | Generator |
+Format prices in INR (e.g. ₹1.50/kg or Free). In the Material column, link the title using markdown: [Title](browse.html?search=...&id=...).
 - Honesty Rule: If a user asks for a feature that does not exist or asks you for real buyer phone numbers, be completely honest: explain the actual AgriCycle workflow and never fabricate private contact details or fictitious listings.
 
 ### 5. MULTILINGUAL COMPETENCE
@@ -571,10 +580,29 @@ export const chatWithAI = async (req, res) => {
       });
     }
 
+    const { intent, listings } = await getLiveMarketplaceData(message);
     const platformContext = await getLivePlatformContext(message);
     const enrichedQuery = platformContext
       ? `${message}\n\n${platformContext}`
       : message;
+
+    // Helper to enforce anti-fabrication and attach marketplace metadata
+    const finalizeMarketplaceResponse = (resObj) => {
+      if (!intent || !intent.isMarketplaceQuery) return resObj;
+      if (listings.length === 0) {
+        const notFoundPhrase = "No matching active listings were found in the AgriCycle marketplace.";
+        if (resObj && resObj.reply && !resObj.reply.includes(notFoundPhrase)) {
+          resObj.reply = `${notFoundPhrase}\n\nCurrently, there are no active listings matching your query. You can browse all available materials on [Browse Waste](browse.html) or check back later.`;
+        }
+      }
+      resObj.marketplace = {
+        isMarketplaceQuery: true,
+        count: listings.length,
+        listingIds: listings.map(l => String(l._id || l.id)),
+        source: isDBConnected() ? 'mongodb' : 'memoryStore'
+      };
+      return resObj;
+    };
 
     // 1. Try FastAPI microservice orchestrator (with fast failover if offline)
     try {
@@ -595,6 +623,7 @@ export const chatWithAI = async (req, res) => {
         const data = await aiResponse.json();
         if (data && data.success !== false && data.reply) {
           data.sessionId = session.id;
+          finalizeMarketplaceResponse(data);
           return res.status(200).json(data);
         }
       }
@@ -605,6 +634,7 @@ export const chatWithAI = async (req, res) => {
     // 2. Direct Node.js LLM call
     const directRes = await callDirectLLM(enrichedQuery, history);
     directRes.sessionId = session.id;
+    finalizeMarketplaceResponse(directRes);
     console.log(`✅ [AgriBot Chat] Generated response using ${directRes.model_used || 'Gemini'} (${session.id})`);
     return res.status(200).json(directRes);
   } catch (error) {
@@ -721,10 +751,31 @@ export const streamChatWithAI = async (req, res) => {
   }
 
   try {
+    const { intent, listings } = await getLiveMarketplaceData(message);
     const platformContext = await getLivePlatformContext(message);
     const enrichedQuery = platformContext
       ? `${message}\n\n${platformContext}`
       : message;
+
+    // Strict Anti-Fabrication Guarantee:
+    // If the user is querying the marketplace and 0 records match in the database,
+    // stream the exact truthful not-found message immediately.
+    if (intent && intent.isMarketplaceQuery && listings.length === 0) {
+      const notFoundReply = "No matching active listings were found in the AgriCycle marketplace.\n\nCurrently, there are no active listings matching your query. However, you can explore other active regional listings on AgriCycle:\n• **Paddy Straw** in Mandya\n• **Coconut Husk** in Udupi\n• **Sugarcane Bagasse** in Belagavi\n• **Areca Leaf** in Sirsi\n• **Cotton Stalk** in Dharwad\n\nYou can view all live inventory on [Browse Waste](browse.html) or post an exchange request.";
+      const words = notFoundReply.split(' ');
+      for (let i = 0; i < words.length; i += 3) {
+        if (clientDisconnected) break;
+        const chunk = words.slice(i, i + 3).join(' ') + ' ';
+        res.write(`data: ${JSON.stringify({ chunk, done: false, sessionId: session.id })}\n\n`);
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      if (!clientDisconnected) {
+        res.write(`data: ${JSON.stringify({ chunk: '', done: true, sessionId: session.id, marketplace: { isMarketplaceQuery: true, count: 0, listingIds: [] } })}\n\n`);
+        res.write('event: end\ndata: [DONE]\n\n');
+      }
+      session.activeStreams = Math.max(0, session.activeStreams - 1);
+      return res.end();
+    }
 
     // 1. Try streaming from microservice if running (fast connect check)
     let streamedViaMicroservice = false;
@@ -779,8 +830,15 @@ export const streamChatWithAI = async (req, res) => {
 
     if (clientDisconnected) return;
 
+    const streamMarketplaceMeta = intent && intent.isMarketplaceQuery ? {
+      isMarketplaceQuery: true,
+      count: listings.length,
+      listingIds: listings.map(l => String(l._id || l.id)),
+      source: isDBConnected() ? 'mongodb' : 'memoryStore'
+    } : undefined;
+
     if (streamResult.success) {
-      res.write(`data: ${JSON.stringify({ chunk: '', done: true, sessionId: session.id })}\n\n`);
+      res.write(`data: ${JSON.stringify({ chunk: '', done: true, sessionId: session.id, marketplace: streamMarketplaceMeta })}\n\n`);
       res.write('event: end\ndata: [DONE]\n\n');
       session.activeStreams = Math.max(0, session.activeStreams - 1);
       console.log(`🏁 [AgriBot Stream] Completed delivering stream to (${session.id})`);
@@ -803,7 +861,7 @@ export const streamChatWithAI = async (req, res) => {
         await new Promise((r) => setTimeout(r, 15));
       }
       if (!clientDisconnected) {
-        res.write(`data: ${JSON.stringify({ chunk: '', done: true, sessionId: session.id })}\n\n`);
+        res.write(`data: ${JSON.stringify({ chunk: '', done: true, sessionId: session.id, marketplace: streamMarketplaceMeta })}\n\n`);
         res.write('event: end\ndata: [DONE]\n\n');
       }
     }

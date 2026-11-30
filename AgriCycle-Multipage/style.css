@@ -1917,6 +1917,17 @@ p {
   background: rgba(0, 0, 0, 0.02);
 }
 
+.chat-inline-link {
+  color: var(--forest);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  font-weight: 600;
+  transition: color 0.15s ease;
+}
+.chat-inline-link:hover {
+  color: var(--leaf);
+}
+
 /* Message Footer Actions */
 .msg-footer {
   display: flex;
@@ -3074,6 +3085,13 @@ footer .brand {
 
 [data-theme="dark"] .chat-table tr:nth-child(even) td {
   background: #142018;
+}
+
+[data-theme="dark"] .chat-inline-link {
+  color: #8ce196;
+}
+[data-theme="dark"] .chat-inline-link:hover {
+  color: #d6ef92;
 }
 
 [data-theme="dark"] .msg-footer {

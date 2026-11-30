@@ -9,6 +9,7 @@
     "dev": "nodemon src/server.js",
     "test": "node test/run-tests.js",
     "test:consolidated": "node test/test_consolidated_integration.js",
+    "test:marketplace": "node test/test_marketplace_chatbot_integration.js",
     "test:shared": "node test/test_shared_chatbot.js"
   },
   "dependencies": {
