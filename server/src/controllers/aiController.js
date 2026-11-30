@@ -149,7 +149,12 @@ const MISSING_CONFIG_MESSAGE = `⚠️ **AI Configuration Required**
 
 The AgriCycle backend requires a Google Gemini API key to generate live generative AI responses.
 
-**Setup Instructions for Team Members:**
+**Option 1: Shared Team Service (Recommended for Teammates):**
+All team members can use the central shared backend without configuring individual keys:
+- The shared backend is live at \`https://agricycle-backend-4sp5.onrender.com\`
+- Ensure your frontend is set to use the shared backend (\`config.js\` has \`USE_SHARED_BACKEND: true\`).
+
+**Option 2: Localhost Development (Direct API Key):**
 1. Open \`server/.env\` on your computer (copied from \`server/.env.example\`).
 2. Add your Gemini API key:
 \`\`\`env
@@ -160,10 +165,7 @@ GEMINI_MODEL=gemini-3-flash-preview
 3. Restart the backend:
 \`\`\`bash
 npm start
-\`\`\`
-
-*Using Shared Team Service (Mode B)?*
-Ensure your frontend points to the team backend URL (e.g. set \`window.AGRICYCLE_API_BASE\` or \`localStorage.setItem('agricycle_backend_url', 'http://<team-host>:5000')\`).`;
+\`\`\``;
 
 /**
  * Fallback advisory engine when AI microservice and cloud LLMs are offline / in standalone mode
@@ -524,8 +526,37 @@ export const chatWithAI = async (req, res) => {
 
     console.log(`💬 [AgriBot Chat] Session (${session.id}): "${message.slice(0, 80).replace(/\n/g, ' ')}${message.length > 80 ? '...' : ''}"`);
 
-    // Check configuration upfront
+    // Check configuration upfront (forward to shared team backend if configured)
     if (!isAIConfigured()) {
+      const sharedUrl = process.env.SHARED_BACKEND_URL;
+      if (sharedUrl && sharedUrl.startsWith('http')) {
+        try {
+          const fwdRes = await fetch(`${sharedUrl.replace(/\/+$/, '')}/api/ai/chat`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Session-Id': session.id,
+            },
+            body: JSON.stringify({
+              message,
+              history,
+              user_role,
+              crop_context,
+              sessionId: session.id,
+            }),
+            signal: AbortSignal.timeout(30000),
+          });
+          if (fwdRes.ok) {
+            const data = await fwdRes.json();
+            data.sessionId = session.id;
+            console.log(`📡 [AgriBot Chat Forwarded] Successfully retrieved response via shared backend (${session.id})`);
+            return res.status(200).json(data);
+          }
+        } catch (fwdErr) {
+          console.warn('Forwarding to shared backend failed:', fwdErr.message);
+        }
+      }
+
       return res.status(200).json({
         success: false,
         error: 'configuration_required',
@@ -626,12 +657,67 @@ export const streamChatWithAI = async (req, res) => {
     }
   });
 
-  // Check configuration upfront
+  // Check configuration upfront (forward to shared team backend if configured)
   if (!isAIConfigured()) {
-    res.write(`data: ${JSON.stringify({ chunk: MISSING_CONFIG_MESSAGE, done: true, error: 'MISSING_API_KEY', sessionId: session.id })}\n\n`);
-    res.write('event: end\ndata: [DONE]\n\n');
-    session.activeStreams = Math.max(0, session.activeStreams - 1);
-    return res.end();
+    const sharedUrl = process.env.SHARED_BACKEND_URL;
+    let forwardedStreamSuccess = false;
+
+    if (sharedUrl && sharedUrl.startsWith('http')) {
+      try {
+        const forwardSignal = AbortSignal.any
+          ? AbortSignal.any([reqAbortController.signal, AbortSignal.timeout(45000)])
+          : reqAbortController.signal;
+
+        const sharedRes = await fetch(`${sharedUrl.replace(/\/+$/, '')}/api/ai/chat/stream`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Session-Id': session.id,
+          },
+          body: JSON.stringify({
+            message,
+            history,
+            user_role,
+            crop_context,
+            sessionId: session.id,
+          }),
+          signal: forwardSignal,
+        });
+
+        if (sharedRes.ok && sharedRes.body) {
+          const reader = sharedRes.body.getReader();
+          const decoder = new TextDecoder();
+          let forwardedChunks = 0;
+
+          while (!clientDisconnected) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            const chunkStr = decoder.decode(value, { stream: true });
+            if (chunkStr && !clientDisconnected) {
+              forwardedChunks++;
+              res.write(chunkStr);
+            }
+          }
+
+          if (forwardedChunks > 0 && !clientDisconnected) {
+            forwardedStreamSuccess = true;
+            session.activeStreams = Math.max(0, session.activeStreams - 1);
+            console.log(`🏁 [AgriBot Stream Forwarded] Successfully delivered stream via shared backend (${session.id})`);
+            return res.end();
+          }
+        }
+      } catch (fwdErr) {
+        if (clientDisconnected || fwdErr.name === 'AbortError') return;
+        console.warn('Forwarding stream to shared backend failed:', fwdErr.message);
+      }
+    }
+
+    if (!forwardedStreamSuccess && !clientDisconnected) {
+      res.write(`data: ${JSON.stringify({ chunk: MISSING_CONFIG_MESSAGE, done: true, error: 'MISSING_API_KEY', sessionId: session.id })}\n\n`);
+      res.write('event: end\ndata: [DONE]\n\n');
+      session.activeStreams = Math.max(0, session.activeStreams - 1);
+      return res.end();
+    }
   }
 
   try {
@@ -902,7 +988,11 @@ export const verifyCropImage = async (req, res) => {
  * @access  Public
  */
 export const checkAIHealth = async (req, res) => {
-  const hasKey = isAIConfigured();
+  const hasLocalKey = isAIConfigured();
+  const sharedUrl = process.env.SHARED_BACKEND_URL;
+  const sharedConfigured = Boolean(sharedUrl && sharedUrl.startsWith('http'));
+  const isReady = hasLocalKey || sharedConfigured;
+
   let microserviceOnline = false;
   let microserviceDetails = null;
 
@@ -920,18 +1010,21 @@ export const checkAIHealth = async (req, res) => {
 
   return res.status(200).json({
     success: true,
-    status: hasKey ? 'ready' : 'configuration_needed',
+    status: isReady ? 'ready' : 'configuration_needed',
     service: 'AgriCycle AI Backend',
-    gemini_configured: hasKey,
+    gemini_configured: isReady,
     active_model: activeModel,
     candidate_models: CANDIDATE_GEMINI_MODELS,
     ai_microservice: microserviceOnline ? 'connected' : 'offline',
     microservice_details: microserviceDetails,
     active_sessions: activeSessions.size,
     streaming_supported: true,
-    mode: hasKey ? 'live_generative_ai' : 'configuration_required',
-    message: hasKey
+    mode: hasLocalKey ? 'live_generative_ai' : (sharedConfigured ? 'shared_team_service' : 'configuration_required'),
+    shared_backend_url: sharedUrl,
+    message: hasLocalKey
       ? 'AgriCycle AI backend is fully operational with live Gemini generative intelligence.'
-      : 'GEMINI_API_KEY is not configured in server/.env. Add your key and restart the server.',
+      : (sharedConfigured
+        ? `Operating in Shared Team Mode forwarding to ${sharedUrl}. No local API key required.`
+        : 'GEMINI_API_KEY is not configured in server/.env. Add your key and restart the server.'),
   });
 };

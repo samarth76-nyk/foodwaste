@@ -11,17 +11,18 @@ window.getAgriCycleApiBase = function() {
     return String(window.AGRICYCLE_API_BASE).trim().replace(/\/+$/, "");
   }
   try {
-    const stored = localStorage.getItem("agricycle_backend_url");
+    const storage = (window && window.localStorage) || (typeof localStorage !== "undefined" ? localStorage : null);
+    const stored = storage ? storage.getItem("agricycle_backend_url") : null;
     if (stored && String(stored).trim()) {
       return String(stored).trim().replace(/\/+$/, "");
     }
   } catch (_) {}
-  if (window.location.port === "5000") {
-    return "";
-  }
   const cfg = window.AGRICYCLE_CONFIG || {};
-  if (cfg.USE_SHARED_BACKEND && cfg.SHARED_BACKEND_URL && cfg.SHARED_BACKEND_URL.startsWith("http")) {
-    return String(cfg.SHARED_BACKEND_URL).trim().replace(/\/+$/, "");
+  if (cfg.USE_SHARED_BACKEND !== false) {
+    const sharedUrl = cfg.SHARED_BACKEND_URL || "https://agricycle-backend-4sp5.onrender.com";
+    if (sharedUrl && sharedUrl.startsWith("http")) {
+      return String(sharedUrl).trim().replace(/\/+$/, "");
+    }
   }
   if (window.location.hostname && window.location.hostname !== "localhost" && window.location.hostname !== "127.0.0.1" && window.location.port === "") {
     return "";
@@ -2891,18 +2892,28 @@ function setupAgriBot() {
   function formatChatMarkdown(raw) {
     if (!raw) return "";
 
-    // 7.1 Extract code blocks first to protect code contents
+    let text = String(raw);
+
+    // 7.1 Extract code blocks first (preserving raw unescaped code)
     const codeBlocks = [];
-    let text = raw.replace(/```([a-zA-Z0-9_\-\+]*)\n?([\s\S]*?)```/g, (match, lang, code) => {
+    text = text.replace(/```([a-zA-Z0-9_\-\+]*)\n?([\s\S]*?)```/g, (match, lang, code) => {
       const ph = `@@AGRI_CODE_BLOCK_${codeBlocks.length}@@`;
       codeBlocks.push({ lang: (lang || "code").trim(), code: code.trim() });
       return ph;
     });
 
-    // 7.2 Escape HTML in regular text
+    // 7.2 Extract inline code BEFORE HTML escaping (prevents double escaping of quotes and brackets)
+    const inlineCodes = [];
+    text = text.replace(/`([^`\n]+)`/g, (match, code) => {
+      const ph = `@@AGRI_INLINE_CODE_${inlineCodes.length}@@`;
+      inlineCodes.push(code);
+      return ph;
+    });
+
+    // 7.3 Escape HTML on prose text ONLY (protects raw user text without double-escaping code contents)
     text = escapeHtml(text);
 
-    // 7.3 Markdown tables
+    // 7.4 Markdown tables
     text = text.replace(/((?:\|[^\n]+\|\r?\n)+)/g, match => {
       const lines = match.trim().split(/\r?\n/).filter(Boolean);
       if (lines.length < 2) return match;
@@ -2921,22 +2932,14 @@ function setupAgriBot() {
       return table;
     });
 
-    // 7.4 Headings
+    // 7.5 Headings
     text = text.replace(/^#### (.*?)$/gm, '<h4>$1</h4>');
     text = text.replace(/^### (.*?)$/gm, '<h3>$1</h3>');
     text = text.replace(/^## (.*?)$/gm, '<h2>$1</h2>');
     text = text.replace(/^# (.*?)$/gm, '<h1>$1</h1>');
 
-    // 7.5 Blockquotes
+    // 7.6 Blockquotes
     text = text.replace(/^> (.*?)$/gm, '<blockquote>$1</blockquote>');
-
-    // 7.6 Inline code (using non-markdown tokens so bold/italic regex doesn't match placeholders)
-    const inlineCodes = [];
-    text = text.replace(/`([^`\n]+)`/g, (match, code) => {
-      const ph = `@@AGRI_INLINE_CODE_${inlineCodes.length}@@`;
-      inlineCodes.push(code);
-      return ph;
-    });
 
     // 7.7 Bold & Italics
     text = text.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');
@@ -2944,7 +2947,7 @@ function setupAgriBot() {
     text = text.replace(/\*([^\*\n]+?)\*/g, '<em>$1</em>');
     text = text.replace(/(^|\s)_([^_ \n]+?)_(\s|$)/g, '$1<em>$2</em>$3');
 
-    // 7.8 Restore inline code
+    // 7.8 Restore inline code (escaped exactly once)
     inlineCodes.forEach((ic, idx) => {
       text = text.replaceAll(`@@AGRI_INLINE_CODE_${idx}@@`, `<code>${escapeHtml(ic)}</code>`);
     });
@@ -2976,7 +2979,7 @@ function setupAgriBot() {
       return `<p>${p.replace(/\n/g, "<br>")}</p>`;
     }).filter(Boolean).join("");
 
-    // 7.12 Restore code blocks
+    // 7.12 Restore code blocks (escaped exactly once)
     codeBlocks.forEach((cb, idx) => {
       const ph = `@@AGRI_CODE_BLOCK_${idx}@@`;
       const escaped = escapeHtml(cb.code);
@@ -2992,6 +2995,10 @@ function setupAgriBot() {
       `.trim();
       text = text.replaceAll(ph, blockHtml);
     });
+
+    // 7.13 Clean any residual or legacy malformed placeholders
+    text = text.replace(/__(?:CODE_BLOCK|INLINE_CODE)_\d+__/g, "");
+    text = text.replace(/\b(?:CODE_BLOCK|INLINE_CODE)_\d+\b/g, "");
 
     return text;
   }

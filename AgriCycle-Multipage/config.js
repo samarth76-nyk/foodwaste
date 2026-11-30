@@ -35,29 +35,30 @@
 
     // 2. Explicit developer override via localStorage
     try {
-      const stored = localStorage.getItem("agricycle_backend_url");
+      const storage = (window && window.localStorage) || (typeof localStorage !== "undefined" ? localStorage : null);
+      const stored = storage ? storage.getItem("agricycle_backend_url") : null;
       if (stored && String(stored).trim()) {
         return String(stored).trim().replace(/\/+$/, "");
       }
     } catch (_) {}
 
-    // 3. Same-origin when served directly by the Express backend on port 5000
-    if (window.location.port === "5000") {
-      return "";
-    }
-
-    // 4. Shared Team Backend from configuration
     const cfg = window.AGRICYCLE_CONFIG || {};
-    if (cfg.USE_SHARED_BACKEND && cfg.SHARED_BACKEND_URL && cfg.SHARED_BACKEND_URL.startsWith("http")) {
-      return String(cfg.SHARED_BACKEND_URL).trim().replace(/\/+$/, "");
+
+    // 3. Shared Team Backend from configuration (DEFAULT for all team members)
+    // When enabled, all team members connect directly to the shared cloud backend
+    if (cfg.USE_SHARED_BACKEND !== false) {
+      const sharedUrl = cfg.SHARED_BACKEND_URL || "https://agricycle-backend-4sp5.onrender.com";
+      if (sharedUrl && sharedUrl.startsWith("http")) {
+        return String(sharedUrl).trim().replace(/\/+$/, "");
+      }
     }
 
-    // 5. If running on a production web host (not localhost/127.0.0.1) and same-origin API is available
+    // 4. If running on a production web host (not localhost/127.0.0.1) and same-origin API is available
     if (window.location.hostname && window.location.hostname !== "localhost" && window.location.hostname !== "127.0.0.1" && window.location.port === "") {
       return "";
     }
 
-    // 6. Default fallback to local development server
+    // 5. Default fallback to local development server
     return cfg.LOCAL_BACKEND_URL || "http://localhost:5000";
   };
 })();
