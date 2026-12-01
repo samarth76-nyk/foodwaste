@@ -1,8 +1,19 @@
 import { Listing } from '../models/index.js';
 import { rankListings, WEIGHT_PROFILES } from '../utils/matchingAlgorithm.js';
-import { calculateHaversineDistance, isValidCoordinates, extractCoordinates } from '../utils/haversine.js';
+import { calculateHaversineDistance, calculateBoundingBox, isValidCoordinates, extractCoordinates } from '../utils/haversine.js';
 import { isDBConnected } from '../config/db.js';
 import { memoryStore } from '../utils/memoryStore.js';
+
+let geoIndexVerified = false;
+async function ensureGeoIndex() {
+  if (geoIndexVerified || !isDBConnected()) return;
+  try {
+    await Listing.collection.createIndex({ location: '2dsphere' });
+    geoIndexVerified = true;
+  } catch (err) {
+    console.warn('2dsphere index verification skipped:', err.message);
+  }
+}
 
 /**
  * =====================================================================
@@ -27,6 +38,9 @@ import { memoryStore } from '../utils/memoryStore.js';
  *   limit                — max results to return (optional, default 20)
  */
 export const getRecommendations = async (req, res) => {
+  // Ensure `candidates` is defined before use (prevents ReferenceError)
+  let candidates = [];
+
   try {
     const {
       lat,
@@ -47,15 +61,18 @@ export const getRecommendations = async (req, res) => {
       });
     }
 
-    const userLat = Number(lat);
-    const userLng = Number(lng);
+    const rawLat = lat;
+    const rawLng = lng;
 
-    if (!isValidCoordinates(userLat, userLng)) {
+    if (!isValidCoordinates(rawLat, rawLng)) {
       return res.status(400).json({
         success: false,
         message: 'Invalid coordinates: latitude must be between -90 and 90, longitude between -180 and 180',
       });
     }
+
+    const userLat = Number(rawLat);
+    const userLng = Number(rawLng);
 
     // ── 2. Build Query & Proximity Boundary ──
     const query = { status: 'available' };
@@ -73,31 +90,37 @@ export const getRecommendations = async (req, res) => {
     }
 
     const radiusKm = Number(maxDistanceKm) > 0 ? Number(maxDistanceKm) : 100;
-    let candidates = [];
+    let expandedSearch = false;
 
     if (!isDBConnected()) {
-      candidates = memoryStore.listings.filter((l) => {
-        // Only available listings
+      const matchesFilters = (l, checkRadius) => {
         if (l.status && l.status !== 'available') return false;
         if (wasteType && wasteType.trim() !== '' && l.wasteType?.toLowerCase() !== wasteType.trim().toLowerCase()) {
           return false;
         }
-        // Fix: treat maxPricePerKg=0 as valid free-only filter
-        const hasMax = maxPricePerKg !== undefined && maxPricePerKg !== null && maxPricePerKg !== '';
-        if (hasMax && !isNaN(Number(maxPricePerKg)) && l.pricePerKg > Number(maxPricePerKg)) {
+        if (hasMaxPrice && !isNaN(Number(maxPricePerKg)) && l.pricePerKg > Number(maxPricePerKg)) {
           return false;
         }
-        // Filter by radius using Haversine if coords available
-        const coords = extractCoordinates(l.location);
-        if (coords) {
+        if (checkRadius) {
+          const coords = extractCoordinates(l.location);
+          if (!coords) return false;
           try {
             const dist = calculateHaversineDistance(userLat, userLng, coords.lat, coords.lng);
             if (dist > radiusKm) return false;
-          } catch { /* skip distance filter if coords invalid */ }
+          } catch {
+            return false;
+          }
         }
         return true;
-      });
+      };
+
+      candidates = memoryStore.listings.filter((l) => matchesFilters(l, true));
+      if (candidates.length === 0) {
+        candidates = memoryStore.listings.filter((l) => matchesFilters(l, false));
+        if (candidates.length > 0) expandedSearch = true;
+      }
     } else {
+      await ensureGeoIndex();
       const radiusInRadians = radiusKm / 6371; // Earth's mean radius ~6371 km
       query.location = {
         $geoWithin: {
@@ -105,20 +128,21 @@ export const getRecommendations = async (req, res) => {
         },
       };
 
-      // Fetch candidate listings from MongoDB
+      // Fetch bounded candidate listings from MongoDB (prevent unbounded collection scans)
       candidates = await Listing.find(query)
         .populate('generator', 'name phone organization email location')
+        .limit(200)
         .lean();
-    }
 
-    // Fallback: If no listings found within radius, broaden query across all listings
-    let expandedSearch = false;
-    if (candidates.length === 0 && isDBConnected()) {
-      delete query.location;
-      candidates = await Listing.find(query)
-        .populate('generator', 'name phone organization email location')
-        .lean();
-      expandedSearch = true;
+      // Fallback: If no listings found within radius, broaden query across all listings
+      if (candidates.length === 0) {
+        delete query.location;
+        candidates = await Listing.find(query)
+          .populate('generator', 'name phone organization email location')
+          .limit(200)
+          .lean();
+        expandedSearch = true;
+      }
     }
 
     if (candidates.length === 0) {
@@ -134,6 +158,7 @@ export const getRecommendations = async (req, res) => {
     const preferences = {
       lat: userLat,
       lng: userLng,
+      maxDistanceKm: radiusKm,
       neededKg: neededKg ? Number(neededKg) : null,
       // Fix: treat maxPricePerKg=0 as valid — check null/undefined, not falsy
       maxPricePerKg: (maxPricePerKg !== undefined && maxPricePerKg !== null && maxPricePerKg !== '')
@@ -197,104 +222,143 @@ export const getNearbyListings = async (req, res) => {
       });
     }
 
-    const userLat = Number(lat);
-    const userLng = Number(lng);
+    const rawLat = lat;
+    const rawLng = lng;
 
-    if (!isValidCoordinates(userLat, userLng)) {
+    if (!isValidCoordinates(rawLat, rawLng)) {
       return res.status(400).json({
         success: false,
         message: 'Invalid coordinates: latitude must be between -90 and 90, longitude between -180 and 180',
       });
     }
 
-    const maxDistMeters = Math.max(1, Number(maxDistanceKm) || 50) * 1000;
+    const userLat = Number(rawLat);
+    const userLng = Number(rawLng);
+
+    const maxDistKm = Math.max(1, Number(maxDistanceKm) || 50);
+    const maxDistMeters = maxDistKm * 1000;
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
     const limitNum = Math.min(Math.max(1, parseInt(limit, 10) || 10), 50);
     const skip = (pageNum - 1) * limitNum;
 
-    // ── 2. MongoDB $geoNear Aggregation Pipeline ──
-    const geoNearStage = {
-      $geoNear: {
-        near: {
-          type: 'Point',
-          coordinates: [userLng, userLat],
-        },
-        key: 'location',
-        distanceField: 'distanceMeters',
-        maxDistance: maxDistMeters,
-        spherical: true,
-        query: {
-          status: 'available',
-          // Fix: escape regex metacharacters in wasteType for $geoNear query
-      ...(wasteType ? { wasteType: new RegExp(`^${wasteType.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') } : {}),
-        },
-      },
-    };
-
-    const pipeline = [
-      geoNearStage,
-      {
-        $addFields: {
-          distanceKm: { $round: [{ $divide: ['$distanceMeters', 1000] }, 2] },
-        },
-      },
-      {
-        $facet: {
-          metadata: [{ $count: 'total' }],
-          data: [{ $skip: skip }, { $limit: limitNum }],
-        },
-      },
-    ];
-
     let total = 0;
     let listings = [];
 
-    try {
-      const aggResults = await Listing.aggregate(pipeline);
-      const result = aggResults && aggResults.length > 0 ? aggResults[0] : null;
+    if (!isDBConnected()) {
+      const normalizedWasteType = wasteType ? wasteType.trim().toLowerCase() : '';
+      const bbox = calculateBoundingBox(userLat, userLng, maxDistKm);
+      const matched = [];
 
-      total = result?.metadata?.[0]?.total || 0;
-      listings = result?.data || [];
+      for (const item of memoryStore.listings) {
+        if (item.status && item.status !== 'available') continue;
+        if (normalizedWasteType && item.wasteType?.toLowerCase() !== normalizedWasteType) continue;
 
-      if (listings.length > 0) {
-        await Listing.populate(listings, {
-          path: 'generator',
-          select: 'name phone organization email',
-        });
+        const coords = extractCoordinates(item.location);
+        if (!coords) continue;
+        // Fast bounding-box pre-filter before trigonometric Haversine
+        if (
+          coords.lat < bbox.minLat || coords.lat > bbox.maxLat ||
+          coords.lng < bbox.minLng || coords.lng > bbox.maxLng
+        ) {
+          continue;
+        }
+        try {
+          const dist = calculateHaversineDistance(userLat, userLng, coords.lat, coords.lng);
+          if (dist <= maxDistKm) {
+            matched.push({ ...item, distanceKm: dist });
+          }
+        } catch {
+          // Skip invalid coordinates
+        }
       }
-    } catch (aggErr) {
-      // Graceful fallback to find query if 2dsphere index is still building or on mock memory
-      console.warn('GeoNear aggregation fallback:', aggErr.message);
-      const radiusInRadians = (maxDistMeters / 1000) / 6371;
-      // Fix: use case-insensitive regex in fallback to match $geoNear behaviour
-      const fallbackWasteTypeFilter = wasteType
-        ? { wasteType: new RegExp(`^${wasteType.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') }
-        : {};
-      const fallbackQuery = {
-        status: 'available',
-        ...fallbackWasteTypeFilter,
-        location: {
-          $geoWithin: {
-            $centerSphere: [[userLng, userLat], radiusInRadians],
+      matched.sort((a, b) => a.distanceKm - b.distanceKm);
+
+      total = matched.length;
+      listings = matched.slice(skip, skip + limitNum);
+    } else {
+      await ensureGeoIndex();
+      // ── 2. MongoDB $geoNear Aggregation Pipeline ──
+      const geoNearStage = {
+        $geoNear: {
+          near: {
+            type: 'Point',
+            coordinates: [userLng, userLat],
+          },
+          key: 'location',
+          distanceField: 'distanceMeters',
+          maxDistance: maxDistMeters,
+          spherical: true,
+          query: {
+            status: 'available',
+            // Fix: escape regex metacharacters in wasteType for $geoNear query
+            ...(wasteType ? { wasteType: new RegExp(`^${wasteType.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') } : {}),
           },
         },
       };
 
-      total = await Listing.countDocuments(fallbackQuery);
-      listings = await Listing.find(fallbackQuery)
-        .populate('generator', 'name phone organization email')
-        .skip(skip)
-        .limit(limitNum)
-        .lean();
+      const pipeline = [
+        geoNearStage,
+        {
+          $addFields: {
+            distanceKm: { $round: [{ $divide: ['$distanceMeters', 1000] }, 2] },
+          },
+        },
+        {
+          $facet: {
+            metadata: [{ $count: 'total' }],
+            data: [{ $skip: skip }, { $limit: limitNum }],
+          },
+        },
+      ];
 
-      // Annotate Haversine distance
-      listings = listings.map((item) => {
-        const coords = extractCoordinates(item.location);
-        const dist = coords
-          ? calculateHaversineDistance(userLat, userLng, coords.lat, coords.lng)
-          : null;
-        return { ...item, distanceKm: dist };
-      });
+      try {
+        const aggResults = await Listing.aggregate(pipeline);
+        const result = aggResults && aggResults.length > 0 ? aggResults[0] : null;
+
+        total = result?.metadata?.[0]?.total || 0;
+        listings = result?.data || [];
+
+        if (listings.length > 0) {
+          await Listing.populate(listings, {
+            path: 'generator',
+            select: 'name phone organization email',
+          });
+        }
+      } catch (aggErr) {
+        // Graceful fallback to find query if 2dsphere index is still building
+        console.warn('GeoNear aggregation fallback:', aggErr.message);
+        const radiusInRadians = maxDistKm / 6371;
+        const fallbackWasteTypeFilter = wasteType
+          ? { wasteType: new RegExp(`^${wasteType.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') }
+          : {};
+        const fallbackQuery = {
+          status: 'available',
+          ...fallbackWasteTypeFilter,
+          location: {
+            $geoWithin: {
+              $centerSphere: [[userLng, userLat], radiusInRadians],
+            },
+          },
+        };
+
+        const allMatched = await Listing.find(fallbackQuery)
+          .populate('generator', 'name phone organization email')
+          .lean();
+
+        // Annotate Haversine distance and sort BEFORE paginating
+        const sorted = allMatched
+          .map((item) => {
+            const coords = extractCoordinates(item.location);
+            const dist = coords
+              ? calculateHaversineDistance(userLat, userLng, coords.lat, coords.lng)
+              : null;
+            return { ...item, distanceKm: dist };
+          })
+          .sort((a, b) => (a.distanceKm ?? Infinity) - (b.distanceKm ?? Infinity));
+
+        total = sorted.length;
+        listings = sorted.slice(skip, skip + limitNum);
+      }
     }
 
     return res.status(200).json({
@@ -322,6 +386,46 @@ export const getNearbyListings = async (req, res) => {
  */
 export const getMatchStats = async (req, res) => {
   try {
+    if (!isDBConnected()) {
+      const grouped = new Map();
+      for (const l of memoryStore.listings) {
+        if (l.status && l.status !== 'available') continue;
+        const type = l.wasteType || 'Other';
+        if (!grouped.has(type)) {
+          grouped.set(type, { count: 0, totalQuantityKg: 0, totalPrice: 0, sumLat: 0, sumLng: 0, coordCount: 0 });
+        }
+        const entry = grouped.get(type);
+        entry.count += 1;
+        entry.totalQuantityKg += Number(l.availableQuantityKg ?? l.quantityKg ?? 0) || 0;
+        entry.totalPrice += Number(l.pricePerKg ?? 0) || 0;
+        const coords = extractCoordinates(l.location);
+        if (coords) {
+          entry.sumLat += coords.lat;
+          entry.sumLng += coords.lng;
+          entry.coordCount += 1;
+        }
+      }
+
+      const stats = Array.from(grouped.entries())
+        .map(([wasteType, g]) => ({
+          wasteType,
+          count: g.count,
+          totalQuantityKg: Number(g.totalQuantityKg.toFixed(2)),
+          avgPricePerKg: Number((g.totalPrice / g.count).toFixed(2)),
+          centroid: {
+            lat: g.coordCount ? Number((g.sumLat / g.coordCount).toFixed(4)) : 0,
+            lng: g.coordCount ? Number((g.sumLng / g.coordCount).toFixed(4)) : 0,
+          },
+        }))
+        .sort((a, b) => b.count - a.count);
+
+      return res.status(200).json({
+        success: true,
+        count: stats.length,
+        data: stats,
+      });
+    }
+
     const stats = await Listing.aggregate([
       { $match: { status: 'available' } },
       {

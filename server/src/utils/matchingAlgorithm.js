@@ -1,4 +1,4 @@
-import { calculateHaversineDistance, extractCoordinates } from './haversine.js';
+import { calculateHaversineDistance, extractCoordinates, formatDistance, isValidCoordinates } from './haversine.js';
 
 /**
  * =====================================================
@@ -58,9 +58,11 @@ export const WEIGHT_PROFILES = {
  * @returns {number} score between 0 and 1
  */
 export function calcDistanceScore(distanceKm, referenceKm = 50) {
+  if (distanceKm === null || distanceKm === undefined || distanceKm === '') return 0.5;
   const dist = Number(distanceKm);
   const ref = Number(referenceKm) || 50;
-  if (isNaN(dist) || dist <= 0) return 1.0;
+  if (!Number.isFinite(dist) || dist < 0) return 0.5;
+  if (dist === 0) return 1.0;
   return Math.min(1.0, Math.max(0.0, Math.exp(-dist / ref)));
 }
 
@@ -74,8 +76,12 @@ export function calcDistanceScore(distanceKm, referenceKm = 50) {
  */
 export function calcPriceScore(pricePerKg, maxReasonablePrice = 20) {
   const price = Number(pricePerKg);
-  const maxPrice = Number(maxReasonablePrice) || 20;
   if (isNaN(price) || price <= 0) return 1.0;
+  const parsedMax = Number(maxReasonablePrice);
+  if (maxReasonablePrice !== null && maxReasonablePrice !== undefined && maxReasonablePrice !== '' && parsedMax === 0) {
+    return 0.0;
+  }
+  const maxPrice = !isNaN(parsedMax) && parsedMax > 0 ? parsedMax : 20;
   return Math.min(1.0, Math.max(0.0, 1 - price / maxPrice));
 }
 
@@ -151,26 +157,35 @@ export function calcFreshnessScore(createdAt, halfLifeDays = 7) {
  * @returns {Object} { ...listing, matchScore, scoreBreakdown, distanceKm }
  */
 export function computeMatchScore(listing, preferences = {}, weights = DEFAULT_WEIGHTS) {
+  // Ensure we have a safe, predictable weight set
+  const safeWeights = { ...DEFAULT_WEIGHTS, ...(weights && typeof weights === 'object' ? weights : {}) };
+  // Validate that every weight is a finite non-negative number
+  const weightValues = Object.values(safeWeights);
+  const anyInvalid = weightValues.some((w) => typeof w !== 'number' || !Number.isFinite(w) || w < 0);
+  const activeWeights = anyInvalid ? DEFAULT_WEIGHTS : safeWeights;
+
   if (!listing || typeof listing !== 'object') {
     return {
       matchScore: 0,
       distanceKm: null,
+      distanceLabel: 'Distance unavailable',
       scoreBreakdown: { distance: 0, price: 0, quantity: 0, quality: 0, freshness: 0 },
     };
   }
 
-  const { lat, lng, neededKg, maxPricePerKg, preferredWasteType } = preferences;
+  const { lat, lng, neededKg, maxPricePerKg, preferredWasteType, maxDistanceKm } = preferences;
 
   // 1. Distance Calculation (supports GeoJSON & direct lat/lng)
   let distanceKm = null;
   let distanceScore = 0.5; // Neutral fallback if coordinates are missing
 
-  if (lat !== undefined && lng !== undefined) {
+  if (isValidCoordinates(lat, lng)) {
     const coords = extractCoordinates(listing.location);
     if (coords) {
       try {
         distanceKm = calculateHaversineDistance(lat, lng, coords.lat, coords.lng);
-        distanceScore = calcDistanceScore(distanceKm);
+        const refKm = Number(maxDistanceKm) > 0 ? Number(maxDistanceKm) : 50;
+        distanceScore = calcDistanceScore(distanceKm, refKm);
       } catch {
         distanceKm = null;
         distanceScore = 0.5;
@@ -179,13 +194,17 @@ export function computeMatchScore(listing, preferences = {}, weights = DEFAULT_W
   }
 
   // 2. Price Score
-  const price = listing.pricePerKg !== undefined
+  const hasListingPrice =
+    (listing.pricePerKg !== undefined && listing.pricePerKg !== null && listing.pricePerKg !== '') ||
+    (listing.price !== undefined && listing.price !== null && listing.price !== '');
+  const rawPrice = (listing.pricePerKg !== undefined && listing.pricePerKg !== null && listing.pricePerKg !== '')
     ? Number(listing.pricePerKg)
-    : (Number(listing.price) || 0);
+    : Number(listing.price);
+  const price = hasListingPrice && Number.isFinite(rawPrice) && rawPrice >= 0 ? rawPrice : null;
   // Fix: treat maxPricePerKg=0 as valid (free-only filter) — check null/undefined, not falsy
   const hasMaxPrice = maxPricePerKg !== null && maxPricePerKg !== undefined && maxPricePerKg !== '';
   const maxPrice = hasMaxPrice ? Number(maxPricePerKg) : 20;
-  const priceScore = calcPriceScore(price, maxPrice);
+  const priceScore = price === null ? 0.5 : calcPriceScore(price, maxPrice);
 
   // 3. Quantity Fit Score
   const availQty = listing.availableQuantityKg !== undefined
@@ -198,17 +217,10 @@ export function computeMatchScore(listing, preferences = {}, weights = DEFAULT_W
 
   // 5. Freshness Score
   const freshnessScore = calcFreshnessScore(listing.createdAt);
+  // activeWeights already validated as `safeWeights`
 
-  // Active weights resolution
-  const activeWeights = {
-    distance: weights.distance !== undefined ? Number(weights.distance) : DEFAULT_WEIGHTS.distance,
-    price: weights.price !== undefined ? Number(weights.price) : DEFAULT_WEIGHTS.price,
-    quantity: weights.quantity !== undefined ? Number(weights.quantity) : DEFAULT_WEIGHTS.quantity,
-    quality: weights.quality !== undefined ? Number(weights.quality) : DEFAULT_WEIGHTS.quality,
-    freshness: weights.freshness !== undefined ? Number(weights.freshness) : DEFAULT_WEIGHTS.freshness,
-  };
 
-  // Weighted composite sum
+
   let matchScore =
     activeWeights.distance * distanceScore +
     activeWeights.price * priceScore +
@@ -225,7 +237,7 @@ export function computeMatchScore(listing, preferences = {}, weights = DEFAULT_W
   // Hard penalty: if price exceeds user's stated maximum budget, apply a 50% penalty
   // Fix: treat maxPricePerKg=0 as valid — check null/undefined, not falsy
   const hasBudget = maxPricePerKg !== null && maxPricePerKg !== undefined && maxPricePerKg !== '';
-  if (hasBudget && price > Number(maxPricePerKg)) {
+  if (hasBudget && price !== null && price > Number(maxPricePerKg)) {
     matchScore *= 0.5;
   }
 
@@ -235,6 +247,7 @@ export function computeMatchScore(listing, preferences = {}, weights = DEFAULT_W
   return {
     ...listing,
     distanceKm,
+    distanceLabel: formatDistance(distanceKm),
     matchScore: finalScore,
     scoreBreakdown: {
       distance: Number(distanceScore.toFixed(4)),
@@ -262,7 +275,8 @@ export function rankListings(listings, preferences = {}, weights = DEFAULT_WEIGH
     .sort((a, b) => {
       const scoreA = Number(a.matchScore) || 0;
       const scoreB = Number(b.matchScore) || 0;
-      return scoreB - scoreA;
+      if (scoreB !== scoreA) return scoreB - scoreA;
+      return (a.distanceKm ?? Infinity) - (b.distanceKm ?? Infinity);
     });
 }
 

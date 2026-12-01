@@ -33,6 +33,9 @@ export function isValidCoordinates(lat, lng) {
   if (lat === null || lat === undefined || lng === null || lng === undefined) {
     return false;
   }
+  if (typeof lat === 'boolean' || typeof lng === 'boolean') {
+    return false;
+  }
   // Reject empty strings and whitespace-only strings — Number("") === 0 which is a valid coord
   if (typeof lat === 'string' && lat.trim() === '') return false;
   if (typeof lng === 'string' && lng.trim() === '') return false;
@@ -61,22 +64,18 @@ export function extractCoordinates(location) {
 
   // 1. GeoJSON Point format: coordinates: [longitude, latitude]
   if (Array.isArray(location.coordinates) && location.coordinates.length >= 2) {
-    const lng = Number(location.coordinates[0]);
-    const lat = Number(location.coordinates[1]);
-    if (isValidCoordinates(lat, lng)) {
-      return { lat, lng };
+    const rawLng = location.coordinates[0];
+    const rawLat = location.coordinates[1];
+    if (isValidCoordinates(rawLat, rawLng)) {
+      return { lat: Number(rawLat), lng: Number(rawLng) };
     }
   }
 
   // 2. Direct lat / lng properties
   const latVal = location.lat !== undefined ? location.lat : location.latitude;
   const lngVal = location.lng !== undefined ? location.lng : location.longitude;
-  if (latVal !== undefined && lngVal !== undefined) {
-    const lat = Number(latVal);
-    const lng = Number(lngVal);
-    if (isValidCoordinates(lat, lng)) {
-      return { lat, lng };
-    }
+  if (isValidCoordinates(latVal, lngVal)) {
+    return { lat: Number(latVal), lng: Number(lngVal) };
   }
 
   return null;
@@ -102,16 +101,16 @@ export function extractCoordinates(location) {
  * @throws {Error} If any coordinate is invalid or non-numeric
  */
 export function calculateHaversineDistance(lat1, lon1, lat2, lon2) {
-  const nLat1 = Number(lat1);
-  const nLon1 = Number(lon1);
-  const nLat2 = Number(lat2);
-  const nLon2 = Number(lon2);
-
-  if (!isValidCoordinates(nLat1, nLon1) || !isValidCoordinates(nLat2, nLon2)) {
+  if (!isValidCoordinates(lat1, lon1) || !isValidCoordinates(lat2, lon2)) {
     throw new Error(
       `Invalid coordinates provided to calculateHaversineDistance: [${lat1}, ${lon1}], [${lat2}, ${lon2}]`
     );
   }
+
+  const nLat1 = Number(lat1);
+  const nLon1 = Number(lon1);
+  const nLat2 = Number(lat2);
+  const nLon2 = Number(lon2);
 
   // Exact same point shortcut
   if (nLat1 === nLat2 && nLon1 === nLon2) {
@@ -157,9 +156,9 @@ export function calculateBoundingBox(lat, lng, radiusKm) {
 
   // 1 degree latitude is approximately 111.045 km
   const deltaLat = nRadius / 111.045;
-  // 1 degree longitude depends on latitude (cosine scaling)
+  // 1 degree longitude depends on latitude (cosine scaling); guard near poles
   const cosLat = Math.cos(degreesToRadians(nLat));
-  const deltaLng = cosLat === 0 ? 180 : nRadius / (111.045 * Math.abs(cosLat));
+  const deltaLng = Math.abs(cosLat) < 1e-6 ? 180 : nRadius / (111.045 * Math.abs(cosLat));
 
   return {
     minLat: Math.max(-90, Number((nLat - deltaLat).toFixed(6))),
@@ -177,9 +176,17 @@ export function calculateBoundingBox(lat, lng, radiusKm) {
  * @returns {string} Formatted distance
  */
 export function formatDistance(distanceKm) {
+  if (
+    distanceKm === null ||
+    distanceKm === undefined ||
+    typeof distanceKm === 'boolean' ||
+    (typeof distanceKm === 'string' && distanceKm.trim() === '')
+  ) {
+    return 'Distance unavailable';
+  }
   const dist = Number(distanceKm);
-  if (isNaN(dist) || dist < 0) {
-    return '0 m';
+  if (!Number.isFinite(dist) || dist < 0) {
+    return 'Distance unavailable';
   }
   if (dist < 1) {
     return `${Math.round(dist * 1000)} m`;
