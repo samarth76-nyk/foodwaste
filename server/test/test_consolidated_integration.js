@@ -417,13 +417,13 @@ Ensure your frontend points to the team backend URL (e.g. set \`window.AGRICYCLE
       assert.ok(!JSON.stringify(chatRes.data).includes('AIzaSy'), 'Chat endpoint must not expose API key');
     });
 
-    // ── TEST 7: Frontend Shared Team Mode Configuration Precedence ──
-    await test('7. Frontend resolver window.getAgriCycleApiBase prioritizes shared team backend URL', async () => {
+    // ── TEST 7: Frontend Shared AI vs Core Backend URL Isolation ──
+    await test('7. Frontend resolvers keep core backend routes local while routing AgriBot AI to shared backend', async () => {
       const configPath = path.resolve(__dirname, '../../AgriCycle-Multipage/config.js');
       const configCode = fs.readFileSync(configPath, 'utf8');
 
-      // Create a mock browser window environment
-      const mockWindow = {
+      // Mock browser window served from Thanush's local backend on port 5000
+      const mockWindowPort5000 = {
         location: { port: "5000", hostname: "localhost" },
         localStorage: {
           getItem: () => null,
@@ -431,21 +431,50 @@ Ensure your frontend points to the team backend URL (e.g. set \`window.AGRICYCLE
       };
 
       const evalFn = new Function('window', configCode);
-      evalFn(mockWindow);
+      evalFn(mockWindowPort5000);
 
-      assert.ok(typeof mockWindow.getAgriCycleApiBase === 'function', 'getAgriCycleApiBase must be defined');
-      
-      // Even when served on port 5000 (teammate running local server), it must route to the shared backend
-      const resolvedUrl = mockWindow.getAgriCycleApiBase();
+      assert.ok(typeof mockWindowPort5000.getAgriCycleApiBase === 'function', 'getAgriCycleApiBase must be defined');
+      assert.ok(typeof mockWindowPort5000.getAgriCycleAiApiBase === 'function', 'getAgriCycleAiApiBase must be defined');
+
+      // Core routes (/api/auth, /api/listings, /api/exchanges) MUST stay on local same-origin backend
       assert.equal(
-        resolvedUrl,
-        'https://agricycle-backend-4sp5.onrender.com',
-        `Should resolve to shared backend even on port 5000, got: ${resolvedUrl}`
+        mockWindowPort5000.getAgriCycleApiBase(),
+        '',
+        'Core backend resolver on port 5000 must stay same-origin ("")'
       );
 
-      // If developer explicitly sets localStorage override, that takes precedence
-      mockWindow.localStorage.getItem = (key) => key === 'agricycle_backend_url' ? 'http://localhost:5000' : null;
-      assert.equal(mockWindow.getAgriCycleApiBase(), 'http://localhost:5000');
+      // When served from Live Server / static server on port 5500, core routes MUST use local backend port 5000
+      const mockWindowPort5500 = {
+        location: { port: "5500", hostname: "localhost" },
+        localStorage: { getItem: () => null },
+      };
+      evalFn(mockWindowPort5500);
+      assert.equal(
+        mockWindowPort5500.getAgriCycleApiBase(),
+        'http://localhost:5000',
+        'Core backend resolver on localhost:5500 must target http://localhost:5000'
+      );
+
+      // AI Chatbot routes MUST resolve to shared team backend even on localhost:5000 / 5500
+      assert.equal(
+        mockWindowPort5000.getAgriCycleAiApiBase(),
+        'https://agricycle-backend-4sp5.onrender.com',
+        'AI chatbot resolver must target shared backend'
+      );
+      assert.equal(
+        mockWindowPort5500.getAgriCycleAiApiBase(),
+        'https://agricycle-backend-4sp5.onrender.com',
+        'AI chatbot resolver on 5500 must target shared backend'
+      );
+
+      // Explicit localStorage overrides still take precedence
+      mockWindowPort5000.localStorage.getItem = (key) => key === 'agricycle_ai_backend_url' ? 'http://localhost:5000' : null;
+      assert.equal(mockWindowPort5000.getAgriCycleAiApiBase(), 'http://localhost:5000');
+      assert.equal(mockWindowPort5000.getAgriCycleApiBase(), '');
+
+      mockWindowPort5000.localStorage.getItem = (key) => key === 'agricycle_backend_url' ? 'http://127.0.0.1:5000' : null;
+      assert.equal(mockWindowPort5000.getAgriCycleApiBase(), 'http://127.0.0.1:5000');
+      assert.equal(mockWindowPort5000.getAgriCycleAiApiBase(), 'http://127.0.0.1:5000');
     });
 
   } finally {

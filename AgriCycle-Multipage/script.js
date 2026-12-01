@@ -4,31 +4,62 @@
  */
 
 // ==========================================================================
-// 0. Configurable API Base URL (Mode A: Localhost vs Mode B: Shared Team Service)
+// 0. Configurable API Base URLs (Core Backend vs Shared AI Chatbot Service)
 // ==========================================================================
-window.getAgriCycleApiBase = function() {
-  if (window.AGRICYCLE_API_BASE) {
-    return String(window.AGRICYCLE_API_BASE).trim().replace(/\/+$/, "");
-  }
-  try {
-    const storage = (window && window.localStorage) || (typeof localStorage !== "undefined" ? localStorage : null);
-    const stored = storage ? storage.getItem("agricycle_backend_url") : null;
-    if (stored && String(stored).trim()) {
-      return String(stored).trim().replace(/\/+$/, "");
+if (typeof window.getAgriCycleApiBase !== "function") {
+  window.getAgriCycleApiBase = function() {
+    if (window.AGRICYCLE_API_BASE) {
+      return String(window.AGRICYCLE_API_BASE).trim().replace(/\/+$/, "");
     }
-  } catch (_) {}
-  const cfg = window.AGRICYCLE_CONFIG || {};
-  if (cfg.USE_SHARED_BACKEND !== false) {
-    const sharedUrl = cfg.SHARED_BACKEND_URL || "https://agricycle-backend-4sp5.onrender.com";
-    if (sharedUrl && sharedUrl.startsWith("http")) {
-      return String(sharedUrl).trim().replace(/\/+$/, "");
+    try {
+      const storage = (window && window.localStorage) || (typeof localStorage !== "undefined" ? localStorage : null);
+      const stored = storage ? storage.getItem("agricycle_backend_url") : null;
+      if (stored && String(stored).trim()) {
+        return String(stored).trim().replace(/\/+$/, "");
+      }
+    } catch (_) {}
+    const cfg = window.AGRICYCLE_CONFIG || {};
+    const host = window.location?.hostname || "";
+    const port = window.location?.port || "";
+    if (port === "5000") {
+      return "";
     }
-  }
-  if (window.location.hostname && window.location.hostname !== "localhost" && window.location.hostname !== "127.0.0.1" && window.location.port === "") {
-    return "";
-  }
-  return cfg.LOCAL_BACKEND_URL || "http://localhost:5000";
-};
+    if (host && host !== "localhost" && host !== "127.0.0.1" && port === "") {
+      return "";
+    }
+    return cfg.LOCAL_BACKEND_URL || "http://localhost:5000";
+  };
+}
+
+if (typeof window.getAgriCycleAiApiBase !== "function") {
+  window.getAgriCycleAiApiBase = function() {
+    if (window.AGRICYCLE_AI_API_BASE) {
+      return String(window.AGRICYCLE_AI_API_BASE).trim().replace(/\/+$/, "");
+    }
+    if (window.AGRICYCLE_API_BASE) {
+      return String(window.AGRICYCLE_API_BASE).trim().replace(/\/+$/, "");
+    }
+    try {
+      const storage = (window && window.localStorage) || (typeof localStorage !== "undefined" ? localStorage : null);
+      const storedAi = storage ? storage.getItem("agricycle_ai_backend_url") : null;
+      if (storedAi && String(storedAi).trim()) {
+        return String(storedAi).trim().replace(/\/+$/, "");
+      }
+      const storedGlobal = storage ? storage.getItem("agricycle_backend_url") : null;
+      if (storedGlobal && String(storedGlobal).trim()) {
+        return String(storedGlobal).trim().replace(/\/+$/, "");
+      }
+    } catch (_) {}
+    const cfg = window.AGRICYCLE_CONFIG || {};
+    if (cfg.USE_SHARED_BACKEND !== false) {
+      const sharedUrl = cfg.SHARED_BACKEND_URL || "https://agricycle-backend-4sp5.onrender.com";
+      if (sharedUrl && sharedUrl.startsWith("http")) {
+        return String(sharedUrl).trim().replace(/\/+$/, "");
+      }
+    }
+    return window.getAgriCycleApiBase();
+  };
+}
 
 // ==========================================================================
 // 1. Initial Mock & Persistent Data
@@ -3370,7 +3401,9 @@ function setupAgriBot() {
     if (!cleanQuery && !hasAttachment) return;
 
     const active = getActiveConversation();
-    const API_BASE = window.getAgriCycleApiBase();
+    const API_BASE = typeof window.getAgriCycleAiApiBase === "function"
+      ? window.getAgriCycleAiApiBase()
+      : window.getAgriCycleApiBase();
 
     // 13.1 Handle Document Upload Analysis
     if (hasAttachment) {
